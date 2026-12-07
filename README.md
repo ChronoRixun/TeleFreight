@@ -24,6 +24,14 @@ It runs locally as a small web app with a live dashboard.
 
 TeleFreight checks your account when you queue a job and again before uploading, so a volume size your account can't take is rejected up front. Telegram also limits upload speed, much more so without Premium; expect well below your line speed.
 
+## Tuning
+
+The defaults are the best setup found in testing: **2 files at once × 8 workers per file**, with **max total sockets at 16**.
+
+On a Premium account with a gigabit line, that held around 300 Mbit/s and peaked at about 450 Mbit/s. Raising it to 24 connections made uploads *slower*, not faster: past a point, Telegram limits each account, and extra connections spend their time waiting on throttles. If you experiment, change one setting at a time, and go back to the defaults if speed drops or FloodWait lines appear in the event log.
+
+**Compression:** for game files and mod packs, use compression level 0. They're mostly already compressed, so higher levels make the 7-Zip step much slower for little size gain.
+
 ## Requirements
 
 - Windows (tested), Python 3.12+
