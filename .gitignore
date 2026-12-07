@@ -1,0 +1,21 @@
+# Runtime data: Telegram session (account login!), API hash, phone number,
+# job database and staged archives. Never commit this folder.
+data/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Local env overrides (TG_API_ID / TG_API_HASH)
+.env
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

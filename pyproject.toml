@@ -1,0 +1,18 @@
+[project]
+name = "telefreight"
+version = "1.0.0"
+description = "Multi-socket MTProto Telegram uploader with ordered channel commits and live telemetry dashboard"
+requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = [
+    "telethon>=1.40.0",
+    "cryptg>=0.5.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "aiosqlite>=0.20.0",
+    "pydantic>=2.9.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeleFreight — Multi-Socket Telegram Cargo Deck</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status Rail -->
+    <header class="top-rail">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-title">TELEFREIGHT</span>
+          <span class="brand-sub">MTProto Multi-Socket Cargo Deck</span>
+        </div>
+      </div>
+
+      <div class="rail-telemetry">
+        <div id="accountPill" class="status-pill status-pill--offline" role="button" tabindex="0" title="Configure Telegram account">
+          <span class="dot"></span>
+          <span id="accountPillText">Not signed in</span>
+        </div>
+        <div id="tierBadge" class="badge badge--neutral">4 GB LIMIT</div>
+        <div id="cryptgBadge" class="badge badge--teal" title="C-accelerated AES-IGE encryption">CRYPTG</div>
+        <div id="floodBanner" class="flood-pill hidden">
+          <span class="flood-pulse"></span>
+          <span id="floodBannerText">FLOOD WAIT 0s</span>
+        </div>
+      </div>
+
+      <div class="rail-actions">
+        <button id="btnOpenComposer" class="btn btn--primary" type="button">+ New Job</button>
+        <button id="btnOpenSettings" class="btn btn--ghost" type="button">Account &amp; Engine</button>
+      </div>
+    </header>
+
+    <!-- Main Asymmetric Command Workspace -->
+    <main class="workspace">
+      <!-- Left Rail: Jobs Roster -->
+      <aside class="roster-panel">
+        <div class="panel-header">
+          <h2>Manifest Queue</h2>
+          <span id="jobCountBadge" class="mono-dim">0 jobs</span>
+        </div>
+        <div id="jobList" class="job-list">
+          <div class="empty-roster">
+            <p>No upload manifests queued.</p>
+            <p class="muted">Create a job to push split mod archives concurrently while keeping channel order intact.</p>
+            <button id="btnEmptyNewJob" class="btn btn--primary btn--sm" type="button">Create First Job</button>
+          </div>
+        </div>
+        <div class="roster-footer">
+          <div class="ws-indicator">
+            <span id="wsDot" class="dot dot--warn"></span>
+            <span id="wsLabel" class="mono-dim">Connecting telemetry…</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Fluid Deck: Live Telemetry + Cargo Conveyor Matrix -->
+      <section class="deck-panel">
+        <!-- Throughput Header & Live Sparkline -->
+        <div class="telemetry-strip">
+          <div class="kpi-cluster">
+            <div class="kpi-block kpi-block--hero">
+              <span class="kpi-label">AGGREGATE THROUGHPUT</span>
+              <div class="kpi-value-row">
+                <span id="kpiSpeed" class="kpi-num">0.0</span>
+                <span class="kpi-unit">MB/s</span>
+              </div>
+            </div>
+            <div class="kpi-block">
+              <span class="kpi-label">MTPROTO SOCKETS</span>
+              <div class="kpi-value-row">
+                <span id="kpiSockets" class="kpi-num-sm">0</span>
+                <span id="kpiSocketsCap" class="kpi-unit">/ 16</span>
+              </div>
+            </div>
+            <div class="kpi-block">
+              <span class="kpi-label">ORDER SEQUENCER</span>
+              <div class="kpi-value-row">
+                <span id="kpiNextCommit" class="kpi-num-sm">—</span>
+              </div>
+            </div>
+            <div class="kpi-block">
+              <span class="kpi-label">ESTIMATED ETA</span>
+              <div class="kpi-value-row">
+                <span id="kpiEta" class="kpi-num-sm">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <div class="chart-legend">
+              <span class="legend-item"><i class="swatch swatch--amber"></i>Throughput (MB/s)</span>
+              <span class="legend-item"><i class="swatch swatch--teal"></i>Active Sockets</span>
+            </div>
+            <canvas id="speedCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- Active Job Control & Cargo Conveyor Matrix -->
+        <div id="activeJobContainer" class="active-job-wrap">
+          <div class="deck-empty-state">
+            <div class="deck-empty-inner">
+              <h3>Ready for heavy cargo</h3>
+              <p>
+                TeleFreight decouples parallel <code>upload.saveBigFilePart</code> transfers from sequential
+                <code>messages.sendMedia</code> channel commits. Parts upload at multi-socket speed and hold in the order buffer until their turn to post.
+              </p>
+              <div class="empty-cta-row">
+                <button id="btnDeckNewJob" class="btn btn--primary" type="button">+ New Upload Job</button>
+                <button id="btnDeckAuth" class="btn btn--ghost" type="button">Sign in to Telegram</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Dock: Live Event Log -->
+        <div class="log-panel">
+          <div class="panel-header panel-header--compact">
+            <div class="log-title-row">
+              <h3>Event Stream</h3>
+              <span class="mono-dim" id="logCount">0 entries</span>
+            </div>
+            <div class="log-actions">
+              <button id="btnSimFlood" class="btn btn--ghost btn--xs" type="button" title="Test FloodWait pause shield during a dry run">Test FloodWait</button>
+            </div>
+          </div>
+          <div id="eventLog" class="event-log"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-over: New Upload Job Composer -->
+  <div id="composerOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="composerTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="composerTitle">Dispatch New Cargo Job</h2>
+          <p class="muted">Select a folder of pre-split volumes or auto-split a 100 GB+ archive with 7-Zip.</p>
+        </div>
+        <button class="icon-btn" data-close="composerOverlay" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="mode-switch" role="tablist">
+          <button type="button" class="mode-tab active" data-mode="presplit">
+            <strong>Pre-Split Folder / Volumes</strong>
+            <span>Already split into &le; 3900 MiB .7z / .rar parts</span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="autosplit">
+            <strong>Auto-Split via 7-Zip</strong>
+            <span>Slice a single huge archive or folder at disk speed (-mx=0)</span>
+          </button>
+        </div>
+
+        <div class="form-grid">
+          <div class="field field--full">
+            <label for="jobSourcePath">Source Folder or Archive Path</label>
+            <div class="input-row">
+              <input id="jobSourcePath" type="text" placeholder="O:\Mods\Skyrim_Pack_Split\" class="mono" />
+              <button id="btnBrowseFs" class="btn btn--ghost" type="button">Browse</button>
+              <button id="btnScanSource" class="btn btn--secondary" type="button">Scan</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="jobName">Package Name</label>
+            <input id="jobName" type="text" placeholder="Skyrim_Nolvus_v6" />
+          </div>
+
+          <div class="field">
+            <label for="jobChannelSelect">Target Telegram Channel</label>
+            <div class="input-row">
+              <select id="jobChannelSelect">
+                <option value="me">Saved Messages (me)</option>
+              </select>
+              <button id="btnRefreshChannels" class="btn btn--ghost btn--sm" type="button" title="Reload channels from Telegram">Refresh</button>
+            </div>
+            <input id="jobChannelManual" type="text" placeholder="Or enter @channel_username / -1001234567890" class="mono mt-xs" />
+          </div>
+        </div>
+
+        <!-- Scan Results Preview -->
+        <div id="scanPreview" class="scan-box hidden"></div>
+
+        <!-- Auto-Split Options -->
+        <div id="autosplitOptions" class="sub-panel hidden">
+          <div class="sub-panel-title">7-Zip Volume Splitting</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="splitVolumeMb">Volume Size (MiB) — 3900 max safe for Premium</label>
+              <input id="splitVolumeMb" type="number" min="10" max="3980" value="3900" class="mono" />
+            </div>
+            <div class="field">
+              <label for="splitCompression">Compression Mode</label>
+              <select id="splitCompression">
+                <option value="0" selected>Store only (-mx=0) — Fastest, no re-compression</option>
+                <option value="1">Fastest (-mx=1)</option>
+                <option value="3">Fast (-mx=3)</option>
+                <option value="5">Normal (-mx=5)</option>
+              </select>
+            </div>
+          </div>
+          <label class="checkbox-row mt-sm">
+            <input id="jobCleanupStaging" type="checkbox" />
+            <span>Delete each staged split volume from disk as soon as Telegram confirms its post</span>
+          </label>
+        </div>
+
+        <!-- Concurrency & Order Engine Tuning -->
+        <div class="sub-panel">
+          <div class="sub-panel-title">Concurrency &amp; Channel Pacing</div>
+          <div class="tuning-grid">
+            <div class="field">
+              <label for="jobParallelFiles">Parallel Files (<span id="valParallelFiles" class="mono">2</span>)</label>
+              <input id="jobParallelFiles" type="range" min="1" max="4" value="2" />
+              <span class="hint">Files uploaded concurrently; still posted strictly in order</span>
+            </div>
+            <div class="field">
+              <label for="jobWorkersPerFile">Sockets / File (<span id="valWorkersPerFile" class="mono">8</span>)</label>
+              <input id="jobWorkersPerFile" type="range" min="1" max="16" value="8" />
+              <span class="hint">512 KiB parallel MTProto chunk streams per file</span>
+            </div>
+            <div class="field">
+              <label for="jobCooldown">Commit Cooldown (<span id="valCooldown" class="mono">3.0s</span>)</label>
+              <input id="jobCooldown" type="range" min="1" max="12" step="0.5" value="3.0" />
+              <span class="hint">Pause between sequential channel posts</span>
+            </div>
+          </div>
+          <div class="socket-budget-bar">
+            <span>Planned concurrency:</span>
+            <strong id="plannedSocketsLabel" class="mono">2 files &times; 8 sockets = 16 total streams</strong>
+          </div>
+        </div>
+
+        <!-- Caption & Manifest Options -->
+        <div class="sub-panel">
+          <div class="sub-panel-title">Captions, Integrity &amp; Mode</div>
+          <div class="field">
+            <label for="jobCaption">Caption Template</label>
+            <textarea id="jobCaption" rows="2" class="mono">{job_name} — Part {index_pad}/{total_pad}&#10;{filename} ({size_human})</textarea>
+            <span class="hint">Tokens: <code>{job_name}</code> <code>{index_pad}</code> <code>{total_pad}</code> <code>{filename}</code> <code>{size_human}</code> <code>{sha256_short}</code></span>
+          </div>
+          <div class="checkbox-grid mt-sm">
+            <label class="checkbox-row">
+              <input id="jobPostManifest" type="checkbox" checked />
+              <span>Post package manifest &amp; message index at end</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="jobComputeSha" type="checkbox" />
+              <span>Compute SHA-256 checksums for every part</span>
+            </label>
+            <label class="checkbox-row checkbox-row--amber">
+              <input id="jobDryRun" type="checkbox" />
+              <span><strong>Dry-Run Simulation</strong> (test concurrency, order buffer &amp; UI without uploading to Telegram)</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="composerError" class="alert alert--error hidden"></div>
+      </div>
+
+      <div class="drawer-footer">
+        <button class="btn btn--ghost" data-close="composerOverlay" type="button">Cancel</button>
+        <button id="btnSubmitJob" class="btn btn--primary" type="button">Queue &amp; Start Dispatch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Local Filesystem Browser -->
+  <div id="fsOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="modal" role="dialog" aria-labelledby="fsTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="fsTitle">Browse Local Storage</h2>
+          <p id="fsCurrentPath" class="mono-dim"></p>
+        </div>
+        <button class="icon-btn" data-close="fsOverlay" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="fs-drives" id="fsDrivesBar"></div>
+      <div class="fs-list" id="fsEntriesList"></div>
+      <div class="drawer-footer">
+        <button id="btnFsUp" class="btn btn--ghost" type="button">&uarr; Parent Folder</button>
+        <div class="spacer"></div>
+        <button id="btnFsSelectDir" class="btn btn--primary" type="button">Use This Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over: Account & Engine Settings -->
+  <div id="settingsOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer" role="dialog" aria-labelledby="settingsTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="settingsTitle">Account &amp; Engine Settings</h2>
+          <p class="muted">MTProto user authentication &amp; local staging defaults.</p>
+        </div>
+        <button class="icon-btn" data-close="settingsOverlay" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- Auth Card -->
+        <div class="sub-panel">
+          <div class="sub-panel-title">1. Telegram API Credentials</div>
+          <p class="muted small">
+            Register an app at <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> to get your personal MTProto API ID and API Hash. Stored locally in <code>O:\Hermes\TeleFreight\data\config.json</code>.
+          </p>
+          <div class="form-grid mt-sm">
+            <div class="field">
+              <label for="cfgApiId">API ID</label>
+              <input id="cfgApiId" type="number" placeholder="12345678" class="mono" />
+            </div>
+            <div class="field">
+              <label for="cfgApiHash">API Hash</label>
+              <input id="cfgApiHash" type="password" placeholder="32-char hex hash" class="mono" />
+            </div>
+          </div>
+          <div class="mt-sm">
+            <button id="btnSaveCreds" class="btn btn--secondary btn--sm" type="button">Save API Credentials</button>
+          </div>
+        </div>
+
+        <div class="sub-panel" id="authLoginPanel">
+          <div class="sub-panel-title">2. Telegram User Session</div>
+          <div id="authSignedInBox" class="hidden">
+            <div class="signed-in-card">
+              <div>
+                <strong id="signedInName"></strong>
+                <div id="signedInMeta" class="mono-dim small"></div>
+              </div>
+              <button id="btnLogout" class="btn btn--danger btn--sm" type="button">Sign Out</button>
+            </div>
+          </div>
+
+          <div id="authFlowBox">
+            <div class="field">
+              <label for="authPhone">Phone Number (with country code)</label>
+              <div class="input-row">
+                <input id="authPhone" type="text" placeholder="+12285551234" class="mono" />
+                <button id="btnSendCode" class="btn btn--primary btn--sm" type="button">Send Code</button>
+              </div>
+            </div>
+
+            <div id="authCodeStep" class="form-grid mt-sm hidden">
+              <div class="field">
+                <label for="authCode">Login Code (from Telegram)</label>
+                <input id="authCode" type="text" placeholder="12345" class="mono" />
+              </div>
+              <div class="field">
+                <label for="auth2fa">2FA Password (if enabled)</label>
+                <input id="auth2fa" type="password" placeholder="Optional unless prompted" />
+              </div>
+              <div class="field field--full">
+                <button id="btnVerifyCode" class="btn btn--primary btn--sm" type="button">Complete Sign-In</button>
+              </div>
+            </div>
+          </div>
+          <div id="authMessage" class="alert hidden mt-sm"></div>
+        </div>
+
+        <!-- Engine Settings -->
+        <div class="sub-panel">
+          <div class="sub-panel-title">3. Local Engine &amp; Socket Pool</div>
+          <div class="form-grid">
+            <div class="field field--full">
+              <label for="cfgSevenZip">7-Zip Executable Path</label>
+              <input id="cfgSevenZip" type="text" class="mono" placeholder="C:\Program Files\7-Zip\7z.exe" />
+            </div>
+            <div class="field field--full">
+              <label for="cfgStagingDir">Auto-Split Staging Directory (use O: for space)</label>
+              <input id="cfgStagingDir" type="text" class="mono" />
+            </div>
+            <div class="field">
+              <label for="cfgMaxSockets">Global Max MTProto Sockets</label>
+              <input id="cfgMaxSockets" type="number" min="2" max="28" value="16" class="mono" />
+            </div>
+            <div class="field">
+              <label for="cfgDefaultCooldown">Default Commit Cooldown (s)</label>
+              <input id="cfgDefaultCooldown" type="number" min="0.5" max="30" step="0.5" value="3.0" class="mono" />
+            </div>
+          </div>
+          <label class="checkbox-row mt-sm">
+            <input id="cfgAutoStepdown" type="checkbox" checked />
+            <span>Automatically reduce workers/file by 25% if repeated FloodWaits occur</span>
+          </label>
+          <div class="mt-sm">
+            <button id="btnSaveEngine" class="btn btn--primary btn--sm" type="button">Save Engine Defaults</button>
+          </div>
+          <div id="engineMessage" class="alert hidden mt-sm"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
