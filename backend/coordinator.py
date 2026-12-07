@@ -733,26 +733,34 @@ class UploadCoordinator:
                     )
                 return handle
 
+            uploads_in_progress = 0
+
             async def upload_worker(slot_id: int) -> None:
+                nonlocal uploads_in_progress
                 while not stop_all.is_set() and not rt.cancel_event.is_set():
-                    # Dynamically respect live parallel_files decrease
-                    if slot_id >= rt.parallel_files:
-                        await asyncio.sleep(0.5)
+                    # Live parallel_files: cap by how many uploads are actually running,
+                    # not by worker number. (Capping by number let workers 1-2 keep
+                    # picking up parts while worker 3 finished its file, so tuning
+                    # 3 -> 2 didn't take effect until worker 3 happened to finish.)
+                    if uploads_in_progress >= rt.parallel_files:
+                        await asyncio.sleep(0.25)
                         if upload_queue.empty():
                             return
                         continue
 
                     await rt.pause_event.wait()
                     await self.flood_gate.wait_if_needed(rt.cancel_event)
+                    if uploads_in_progress >= rt.parallel_files:
+                        continue  # someone else took the free slot while we waited
 
                     try:
                         part = upload_queue.get_nowait()
                     except asyncio.QueueEmpty:
                         return
-
-                    await maybe_step_up()
+                    uploads_in_progress += 1  # no await since the check above: no race
 
                     try:
+                        await maybe_step_up()
                         handle = await upload_single_part(part)
                         staged_handles[part["part_index"]] = (part, handle)
                         staged_signal.set()
@@ -769,6 +777,7 @@ class UploadCoordinator:
                         staged_signal.set()
                         return
                     finally:
+                        uploads_in_progress -= 1
                         upload_queue.task_done()
 
             async def commit_sequencer() -> None:

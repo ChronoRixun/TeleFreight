@@ -336,6 +336,67 @@ def test_pause_holds_sha256(tmp_path: Path):
     asyncio.run(_run())
 
 
+# ---------- Live-tuning parallel files down takes effect ----------
+
+def test_tuning_parallel_files_down_is_respected(tmp_path: Path):
+    from backend.models import TuneJobRequest
+
+    async def _run():
+        src_dir = tmp_path / "parts"
+        src_dir.mkdir()
+        for i in range(1, 7):
+            (src_dir / f"P.7z.{i:03d}").write_bytes(os.urandom(64 * 1024))
+
+        coord, db = await make_coord(tmp_path, TelegramManager())
+        await coord.start()
+        active = 0
+        tuned = False
+        violations: list[int] = []
+        orig = coord._simulate_upload
+
+        async def tracked(**kw):
+            nonlocal active
+            if tuned and active >= 1:
+                violations.append(active)  # a new part started while another was running
+            active += 1
+            try:
+                # Make parts 2 and 3 slow, so part 1's worker finishes first. That's the
+                # case that used to keep 3 files going after tuning down to 1.
+                if kw["part"]["part_index"] in (2, 3):
+                    await asyncio.sleep(1.5)
+                return await orig(**kw)
+            finally:
+                active -= 1
+
+        coord._simulate_upload = tracked  # type: ignore[method-assign]
+        try:
+            job = await coord.create_job(CreateJobRequest(
+                name="Tune", mode="presplit", source_path=str(src_dir), target_channel_id="me",
+                parallel_files=3, workers_per_file=2, commit_cooldown_s=0.5,
+                post_manifest=False, dry_run=True,
+            ))
+            for _ in range(100):
+                if active >= 3:
+                    break
+                await asyncio.sleep(0.02)
+            assert active == 3
+            await coord.tune_job(job["id"], TuneJobRequest(parallel_files=1))
+            tuned = True
+
+            for _ in range(300):
+                cur = await db.get_job(job["id"], include_parts=False)
+                if cur["status"] in ("completed", "failed"):
+                    break
+                await asyncio.sleep(0.05)
+            assert cur["status"] == "completed", cur.get("error_message")
+            assert violations == [], f"new parts started with {violations} already uploading"
+        finally:
+            await coord.stop()
+            await db.close()
+
+    asyncio.run(_run())
+
+
 # ---------- Bug 6: full checksum file ----------
 
 def test_sha256_file_format():
