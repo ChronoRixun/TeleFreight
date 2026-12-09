@@ -19,17 +19,17 @@
         </div>
         <div class="brand-copy">
           <span class="brand-title">TELEFREIGHT</span>
-          <span class="brand-sub">MTProto Multi-Socket Cargo Deck</span>
+          <span class="brand-sub" data-i18n="brand.sub">MTProto Multi-Socket Cargo Deck</span>
         </div>
       </div>
 
       <div class="rail-telemetry">
-        <div id="accountPill" class="status-pill status-pill--offline" role="button" tabindex="0" title="Configure Telegram account">
+        <div id="accountPill" class="status-pill status-pill--offline" role="button" tabindex="0" data-i18n-title="rail.accountTitle" title="Configure Telegram account">
           <span class="dot"></span>
-          <span id="accountPillText">Not signed in</span>
+          <span id="accountPillText" data-i18n="rail.notSignedIn">Not signed in</span>
         </div>
-        <div id="tierBadge" class="badge badge--neutral">4 GB LIMIT</div>
-        <div id="cryptgBadge" class="badge badge--teal" title="C-accelerated AES-IGE encryption">CRYPTG</div>
+        <div id="tierBadge" class="badge badge--neutral">4 GB</div>
+        <div id="cryptgBadge" class="badge badge--teal" data-i18n-title="rail.cryptgTitle" title="C-accelerated AES-IGE encryption">CRYPTG</div>
         <div id="floodBanner" class="flood-pill hidden">
           <span class="flood-pulse"></span>
           <span id="floodBannerText">FLOOD WAIT 0s</span>
@@ -37,9 +37,13 @@
       </div>
 
       <div class="rail-actions">
-        <button id="btnOpenComposer" class="btn btn--primary" type="button">+ New Job</button>
-        <button id="btnOpenDownloader" class="btn btn--secondary" type="button">&darr; Download</button>
-        <button id="btnOpenSettings" class="btn btn--ghost" type="button">Account &amp; Engine</button>
+        <div class="lang-toggle" role="group" data-i18n-aria="lang.toggle" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="es">ES</button>
+        </div>
+        <button id="btnOpenComposer" class="btn btn--primary" type="button" data-i18n="rail.newJob">+ New Job</button>
+        <button id="btnOpenDownloader" class="btn btn--secondary" type="button" data-i18n="rail.download">↓ Download</button>
+        <button id="btnOpenSettings" class="btn btn--ghost" type="button" data-i18n="rail.settings">Account &amp; Engine</button>
       </div>
     </header>
 
@@ -48,20 +52,20 @@
       <!-- Left Rail: Jobs Roster -->
       <aside class="roster-panel">
         <div class="panel-header">
-          <h2>Manifest Queue</h2>
+          <h2 data-i18n="roster.title">Manifest Queue</h2>
           <span id="jobCountBadge" class="mono-dim">0 jobs</span>
         </div>
         <div id="jobList" class="job-list">
           <div class="empty-roster">
-            <p>No upload manifests queued.</p>
-            <p class="muted">Create a job to push split mod archives concurrently while keeping channel order intact.</p>
-            <button id="btnEmptyNewJob" class="btn btn--primary btn--sm" type="button">Create First Job</button>
+            <p data-i18n="roster.empty1">No upload manifests queued.</p>
+            <p class="muted" data-i18n="roster.empty2">Create a job to push split mod archives concurrently while keeping channel order intact.</p>
+            <button id="btnEmptyNewJob" class="btn btn--primary btn--sm" type="button" data-i18n="roster.createFirst">Create First Job</button>
           </div>
         </div>
         <div class="roster-footer">
           <div class="ws-indicator">
             <span id="wsDot" class="dot dot--warn"></span>
-            <span id="wsLabel" class="mono-dim">Connecting telemetry…</span>
+            <span id="wsLabel" class="mono-dim" data-i18n="ws.connecting">Connecting telemetry…</span>
           </div>
         </div>
       </aside>
@@ -72,27 +76,27 @@
         <div class="telemetry-strip">
           <div class="kpi-cluster">
             <div class="kpi-block kpi-block--hero">
-              <span class="kpi-label">AGGREGATE THROUGHPUT</span>
+              <span class="kpi-label" data-i18n="kpi.throughput">AGGREGATE THROUGHPUT</span>
               <div class="kpi-value-row">
                 <span id="kpiSpeed" class="kpi-num">0.0</span>
                 <span class="kpi-unit">MB/s</span>
               </div>
             </div>
             <div class="kpi-block">
-              <span class="kpi-label">MTPROTO SOCKETS</span>
+              <span class="kpi-label" data-i18n="kpi.sockets">MTPROTO SOCKETS</span>
               <div class="kpi-value-row">
                 <span id="kpiSockets" class="kpi-num-sm">0</span>
                 <span id="kpiSocketsCap" class="kpi-unit">/ 16</span>
               </div>
             </div>
             <div class="kpi-block">
-              <span class="kpi-label">ORDER SEQUENCER</span>
+              <span class="kpi-label" data-i18n="kpi.sequencer">ORDER SEQUENCER</span>
               <div class="kpi-value-row">
                 <span id="kpiNextCommit" class="kpi-num-sm">—</span>
               </div>
             </div>
             <div class="kpi-block">
-              <span class="kpi-label">ESTIMATED ETA</span>
+              <span class="kpi-label" data-i18n="kpi.eta">ESTIMATED ETA</span>
               <div class="kpi-value-row">
                 <span id="kpiEta" class="kpi-num-sm">—</span>
               </div>
@@ -101,39 +105,25 @@
 
           <div class="chart-wrap">
             <div class="chart-legend">
-              <span class="legend-item"><i class="swatch swatch--amber"></i>Throughput (MB/s)</span>
-              <span class="legend-item"><i class="swatch swatch--teal"></i>Active Sockets</span>
+              <span class="legend-item"><i class="swatch swatch--amber"></i><span data-i18n="chart.throughput">Throughput (MB/s)</span></span>
+              <span class="legend-item"><i class="swatch swatch--teal"></i><span data-i18n="chart.sockets">Active Sockets</span></span>
             </div>
             <canvas id="speedCanvas"></canvas>
           </div>
         </div>
 
-        <!-- Active Job Control & Cargo Conveyor Matrix -->
-        <div id="activeJobContainer" class="active-job-wrap">
-          <div class="deck-empty-state">
-            <div class="deck-empty-inner">
-              <h3>Ready for heavy cargo</h3>
-              <p>
-                TeleFreight decouples parallel <code>upload.saveBigFilePart</code> transfers from sequential
-                <code>messages.sendMedia</code> channel commits. Parts upload at multi-socket speed and hold in the order buffer until their turn to post.
-              </p>
-              <div class="empty-cta-row">
-                <button id="btnDeckNewJob" class="btn btn--primary" type="button">+ New Upload Job</button>
-                <button id="btnDeckAuth" class="btn btn--ghost" type="button">Sign in to Telegram</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- Active Job Control & Cargo Conveyor Matrix (filled in by app.js) -->
+        <div id="activeJobContainer" class="active-job-wrap"></div>
 
         <!-- Bottom Dock: Live Event Log -->
         <div class="log-panel">
           <div class="panel-header panel-header--compact">
             <div class="log-title-row">
-              <h3>Event Stream</h3>
+              <h3 data-i18n="log.title">Event Stream</h3>
               <span class="mono-dim" id="logCount">0 entries</span>
             </div>
             <div class="log-actions">
-              <button id="btnSimFlood" class="btn btn--ghost btn--xs" type="button" title="Test FloodWait pause shield during a dry run">Test FloodWait</button>
+              <button id="btnSimFlood" class="btn btn--ghost btn--xs" type="button" data-i18n="log.testFlood" data-i18n-title="log.testFloodTitle" title="Test FloodWait pause shield during a dry run">Test FloodWait</button>
             </div>
           </div>
           <div id="eventLog" class="event-log"></div>
@@ -147,48 +137,48 @@
     <div class="drawer drawer--wide" role="dialog" aria-labelledby="composerTitle">
       <div class="drawer-header">
         <div>
-          <h2 id="composerTitle">Dispatch New Cargo Job</h2>
-          <p class="muted">Select a folder of pre-split volumes or auto-split a 100 GB+ archive with 7-Zip.</p>
+          <h2 id="composerTitle" data-i18n="composer.title">Dispatch New Cargo Job</h2>
+          <p class="muted" data-i18n="composer.subtitle">Select a folder of pre-split volumes or auto-split a 100 GB+ archive with 7-Zip.</p>
         </div>
-        <button class="icon-btn" data-close="composerOverlay" type="button" aria-label="Close">&times;</button>
+        <button class="icon-btn" data-close="composerOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
       </div>
 
       <div class="drawer-body">
         <div class="mode-switch" role="tablist">
           <button type="button" class="mode-tab active" data-mode="presplit">
-            <strong>Pre-Split Folder / Volumes</strong>
-            <span>Already split into &le; 3900 MiB .7z / .rar parts</span>
+            <strong data-i18n="composer.presplitTitle">Pre-Split Folder / Volumes</strong>
+            <span data-i18n="composer.presplitSub">Already split into ≤ 3900 MiB .7z / .rar parts</span>
           </button>
           <button type="button" class="mode-tab" data-mode="autosplit">
-            <strong>Auto-Split via 7-Zip</strong>
-            <span>Slice a single huge archive or folder at disk speed (-mx=0)</span>
+            <strong data-i18n="composer.autosplitTitle">Auto-Split via 7-Zip</strong>
+            <span data-i18n="composer.autosplitSub">Slice a single huge archive or folder at disk speed (-mx=0)</span>
           </button>
         </div>
 
         <div class="form-grid">
           <div class="field field--full">
-            <label for="jobSourcePath">Source Folder or Archive Path</label>
+            <label for="jobSourcePath" data-i18n="composer.source">Source Folder or Archive Path</label>
             <div class="input-row">
-              <input id="jobSourcePath" type="text" placeholder="O:\Mods\Skyrim_Pack_Split\" class="mono" />
-              <button id="btnBrowseFs" class="btn btn--ghost" type="button">Browse</button>
-              <button id="btnScanSource" class="btn btn--secondary" type="button">Scan</button>
+              <input id="jobSourcePath" type="text" placeholder="D:\Mods\Skyrim_Pack_Split\" class="mono" />
+              <button id="btnBrowseFs" class="btn btn--ghost" type="button" data-i18n="common.browse">Browse</button>
+              <button id="btnScanSource" class="btn btn--secondary" type="button" data-i18n="composer.scan">Scan</button>
             </div>
           </div>
 
           <div class="field">
-            <label for="jobName">Package Name</label>
+            <label for="jobName" data-i18n="composer.packageName">Package Name</label>
             <input id="jobName" type="text" placeholder="Skyrim_Nolvus_v6" />
           </div>
 
           <div class="field">
-            <label for="jobChannelSelect">Target Telegram Channel</label>
+            <label for="jobChannelSelect" data-i18n="composer.target">Target Telegram Channel</label>
             <div class="input-row">
               <select id="jobChannelSelect">
-                <option value="me">Saved Messages (me)</option>
+                <option value="me" data-i18n="composer.savedMessages">Saved Messages (me)</option>
               </select>
-              <button id="btnRefreshChannels" class="btn btn--ghost btn--sm" type="button" title="Reload channels from Telegram">Refresh</button>
+              <button id="btnRefreshChannels" class="btn btn--ghost btn--sm" type="button" data-i18n="common.refresh" data-i18n-title="composer.refreshChannelsTitle" title="Reload channels from Telegram">Refresh</button>
             </div>
-            <input id="jobChannelManual" type="text" placeholder="Or enter @channel_username / -1001234567890" class="mono mt-xs" />
+            <input id="jobChannelManual" type="text" data-i18n-ph="composer.manualChannel" placeholder="Or enter @channel_username / -1001234567890" class="mono mt-xs" />
           </div>
         </div>
 
@@ -197,74 +187,74 @@
 
         <!-- Auto-Split Options -->
         <div id="autosplitOptions" class="sub-panel hidden">
-          <div class="sub-panel-title">7-Zip Volume Splitting</div>
+          <div class="sub-panel-title" data-i18n="composer.splitTitle">7-Zip Volume Splitting</div>
           <div class="form-grid">
             <div class="field">
-              <label for="splitVolumeMb">Volume Size (MiB) — 3900 max safe for Premium</label>
+              <label for="splitVolumeMb" data-i18n="composer.volumeSize">Volume Size (MiB) — 3900 max safe for Premium</label>
               <input id="splitVolumeMb" type="number" min="10" max="3980" value="3900" class="mono" />
             </div>
             <div class="field">
-              <label for="splitCompression">Compression Mode</label>
+              <label for="splitCompression" data-i18n="composer.compression">Compression Mode</label>
               <select id="splitCompression">
-                <option value="0" selected>Store only (-mx=0) — Fastest, no re-compression</option>
-                <option value="1">Fastest (-mx=1)</option>
-                <option value="3">Fast (-mx=3)</option>
-                <option value="5">Normal (-mx=5)</option>
+                <option value="0" selected data-i18n="composer.mx0">Store only (-mx=0) — Fastest, no re-compression</option>
+                <option value="1" data-i18n="composer.mx1">Fastest (-mx=1)</option>
+                <option value="3" data-i18n="composer.mx3">Fast (-mx=3)</option>
+                <option value="5" data-i18n="composer.mx5">Normal (-mx=5)</option>
               </select>
             </div>
           </div>
           <label class="checkbox-row mt-sm">
             <input id="jobCleanupStaging" type="checkbox" />
-            <span>Delete each staged split volume from disk as soon as Telegram confirms its post</span>
+            <span data-i18n="composer.cleanupStaging">Delete each staged split volume from disk as soon as Telegram confirms its post</span>
           </label>
         </div>
 
         <!-- Concurrency & Order Engine Tuning -->
         <div class="sub-panel">
-          <div class="sub-panel-title">Concurrency &amp; Channel Pacing</div>
+          <div class="sub-panel-title" data-i18n="composer.concurrencyTitle">Concurrency &amp; Channel Pacing</div>
           <div class="tuning-grid">
             <div class="field">
-              <label for="jobParallelFiles">Parallel Files (<span id="valParallelFiles" class="mono">2</span>)</label>
+              <label for="jobParallelFiles"><span data-i18n="tune.parallelFiles">Parallel Files</span> (<span id="valParallelFiles" class="mono">2</span>)</label>
               <input id="jobParallelFiles" type="range" min="1" max="4" value="2" />
-              <span class="hint">Files uploaded concurrently; still posted strictly in order</span>
+              <span class="hint" data-i18n="composer.parallelHint">Files uploaded concurrently; still posted strictly in order</span>
             </div>
             <div class="field">
-              <label for="jobWorkersPerFile">Sockets / File (<span id="valWorkersPerFile" class="mono">8</span>)</label>
+              <label for="jobWorkersPerFile"><span data-i18n="tune.socketsPerFile">Sockets / File</span> (<span id="valWorkersPerFile" class="mono">8</span>)</label>
               <input id="jobWorkersPerFile" type="range" min="1" max="16" value="8" />
-              <span class="hint">512 KiB parallel MTProto chunk streams per file</span>
+              <span class="hint" data-i18n="composer.socketsHint">512 KiB parallel MTProto chunk streams per file</span>
             </div>
             <div class="field">
-              <label for="jobCooldown">Commit Cooldown (<span id="valCooldown" class="mono">3.0s</span>)</label>
+              <label for="jobCooldown"><span data-i18n="composer.cooldown">Commit Cooldown</span> (<span id="valCooldown" class="mono">3.0s</span>)</label>
               <input id="jobCooldown" type="range" min="1" max="12" step="0.5" value="3.0" />
-              <span class="hint">Pause between sequential channel posts</span>
+              <span class="hint" data-i18n="composer.cooldownHint">Pause between sequential channel posts</span>
             </div>
           </div>
           <div class="socket-budget-bar">
-            <span>Planned concurrency:</span>
-            <strong id="plannedSocketsLabel" class="mono">2 files &times; 8 sockets = 16 total streams</strong>
+            <span data-i18n="composer.planned">Planned concurrency:</span>
+            <strong id="plannedSocketsLabel" class="mono">2 files × 8 sockets = 16 total streams</strong>
           </div>
         </div>
 
         <!-- Caption & Manifest Options -->
         <div class="sub-panel">
-          <div class="sub-panel-title">Captions, Integrity &amp; Mode</div>
+          <div class="sub-panel-title" data-i18n="composer.captionsTitle">Captions, Integrity &amp; Mode</div>
           <div class="field">
-            <label for="jobCaption">Caption Template</label>
+            <label for="jobCaption" data-i18n="composer.caption">Caption Template</label>
             <textarea id="jobCaption" rows="2" class="mono">{job_name} — Part {index_pad}/{total_pad}&#10;{filename} ({size_human})</textarea>
-            <span class="hint">Tokens: <code>{job_name}</code> <code>{index_pad}</code> <code>{total_pad}</code> <code>{filename}</code> <code>{size_human}</code> <code>{sha256_short}</code></span>
+            <span class="hint"><span data-i18n="composer.tokens">Tokens:</span> <code>{job_name}</code> <code>{index_pad}</code> <code>{total_pad}</code> <code>{filename}</code> <code>{size_human}</code> <code>{sha256_short}</code></span>
           </div>
           <div class="checkbox-grid mt-sm">
             <label class="checkbox-row">
               <input id="jobPostManifest" type="checkbox" checked />
-              <span>Post package manifest &amp; message index at end</span>
+              <span data-i18n="composer.postManifest">Post package manifest &amp; message index at end</span>
             </label>
             <label class="checkbox-row">
               <input id="jobComputeSha" type="checkbox" />
-              <span>Compute SHA-256 checksums for every part</span>
+              <span data-i18n="composer.computeSha">Compute SHA-256 checksums for every part</span>
             </label>
             <label class="checkbox-row checkbox-row--amber">
               <input id="jobDryRun" type="checkbox" />
-              <span><strong>Dry-Run Simulation</strong> (test concurrency, order buffer &amp; UI without uploading to Telegram)</span>
+              <span data-i18n-html="composer.dryRun"><strong>Dry-Run Simulation</strong> (test concurrency, order buffer &amp; UI without uploading to Telegram)</span>
             </label>
           </div>
         </div>
@@ -273,8 +263,8 @@
       </div>
 
       <div class="drawer-footer">
-        <button class="btn btn--ghost" data-close="composerOverlay" type="button">Cancel</button>
-        <button id="btnSubmitJob" class="btn btn--primary" type="button">Queue &amp; Start Dispatch</button>
+        <button class="btn btn--ghost" data-close="composerOverlay" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="btnSubmitJob" class="btn btn--primary" type="button" data-i18n="composer.submit">Queue &amp; Start Dispatch</button>
       </div>
     </div>
   </div>
@@ -284,29 +274,29 @@
     <div class="drawer drawer--wide" role="dialog" aria-labelledby="downloadTitle">
       <div class="drawer-header">
         <div>
-          <h2 id="downloadTitle">Download Files</h2>
-          <p class="muted">Pick files from a chat or channel and download them over parallel connections. Stopped downloads resume where they left off.</p>
+          <h2 id="downloadTitle" data-i18n="dl.title">Download Files</h2>
+          <p class="muted" data-i18n="dl.subtitle">Pick files from a chat or channel and download them over parallel connections. Stopped downloads resume where they left off.</p>
         </div>
-        <button class="icon-btn" data-close="downloadOverlay" type="button" aria-label="Close">&times;</button>
+        <button class="icon-btn" data-close="downloadOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
       </div>
 
       <div class="drawer-body">
         <div class="form-grid">
           <div class="field field--full">
-            <label for="dlChatSelect">From Chat or Channel</label>
+            <label for="dlChatSelect" data-i18n="dl.fromChat">From Chat or Channel</label>
             <div class="input-row">
               <select id="dlChatSelect">
-                <option value="me">Saved Messages (me)</option>
+                <option value="me" data-i18n="composer.savedMessages">Saved Messages (me)</option>
               </select>
-              <button id="btnDlRefreshChats" class="btn btn--ghost btn--sm" type="button" title="Reload chats from Telegram">Refresh</button>
+              <button id="btnDlRefreshChats" class="btn btn--ghost btn--sm" type="button" data-i18n="common.refresh" data-i18n-title="dl.refreshChatsTitle" title="Reload chats from Telegram">Refresh</button>
             </div>
-            <input id="dlChatManual" type="text" placeholder="Or enter @username / -1001234567890" class="mono mt-xs" />
+            <input id="dlChatManual" type="text" data-i18n-ph="dl.manualChat" placeholder="Or enter @username / -1001234567890" class="mono mt-xs" />
           </div>
           <div class="field field--full">
-            <label for="dlSearch">Search File Names (optional)</label>
+            <label for="dlSearch" data-i18n="dl.search">Search File Names (optional)</label>
             <div class="input-row">
-              <input id="dlSearch" type="text" placeholder="e.g. Skyrim" />
-              <button id="btnDlLoadFiles" class="btn btn--secondary" type="button">Load Files</button>
+              <input id="dlSearch" type="text" data-i18n-ph="dl.searchPh" placeholder="e.g. Skyrim" />
+              <button id="btnDlLoadFiles" class="btn btn--secondary" type="button" data-i18n="dl.loadFiles">Load Files</button>
             </div>
           </div>
         </div>
@@ -315,55 +305,55 @@
           <div class="scan-summary">
             <label class="checkbox-row">
               <input id="dlSelectAll" type="checkbox" />
-              <span>Select all shown</span>
+              <span data-i18n="dl.selectAll">Select all shown</span>
             </label>
             <strong id="dlSelectionLabel" class="mono">0 selected</strong>
           </div>
           <div id="dlFileList" class="scan-table dl-table"></div>
           <div class="mt-xs">
-            <button id="btnDlMore" class="btn btn--ghost btn--xs hidden" type="button">Load older files</button>
+            <button id="btnDlMore" class="btn btn--ghost btn--xs hidden" type="button" data-i18n="dl.loadOlder">Load older files</button>
           </div>
         </div>
 
         <div class="sub-panel">
-          <div class="sub-panel-title">Destination &amp; Concurrency</div>
+          <div class="sub-panel-title" data-i18n="dl.destTitle">Destination &amp; Concurrency</div>
           <div class="form-grid">
             <div class="field field--full">
-              <label for="dlDestDir">Save to Folder</label>
+              <label for="dlDestDir" data-i18n="dl.saveTo">Save to Folder</label>
               <div class="input-row">
                 <input id="dlDestDir" type="text" class="mono" placeholder="D:\Downloads\Mods" />
-                <button id="btnDlBrowse" class="btn btn--ghost" type="button">Browse</button>
+                <button id="btnDlBrowse" class="btn btn--ghost" type="button" data-i18n="common.browse">Browse</button>
               </div>
             </div>
             <div class="field field--full">
-              <label for="dlName">Job Name (optional)</label>
-              <input id="dlName" type="text" placeholder="Taken from the file names if left blank" />
+              <label for="dlName" data-i18n="dl.jobName">Job Name (optional)</label>
+              <input id="dlName" type="text" data-i18n-ph="dl.jobNamePh" placeholder="Taken from the file names if left blank" />
             </div>
           </div>
           <div class="tuning-grid mt-sm">
             <div class="field">
-              <label for="dlParallelFiles">Parallel Files (<span id="valDlParallel" class="mono">1</span>)</label>
+              <label for="dlParallelFiles"><span data-i18n="tune.parallelFiles">Parallel Files</span> (<span id="valDlParallel" class="mono">1</span>)</label>
               <input id="dlParallelFiles" type="range" min="1" max="4" value="1" />
-              <span class="hint">Files downloaded at the same time</span>
+              <span class="hint" data-i18n="dl.parallelHint">Files downloaded at the same time</span>
             </div>
             <div class="field">
-              <label for="dlWorkersPerFile">Sockets / File (<span id="valDlWorkers" class="mono">4</span>)</label>
+              <label for="dlWorkersPerFile"><span data-i18n="tune.socketsPerFile">Sockets / File</span> (<span id="valDlWorkers" class="mono">4</span>)</label>
               <input id="dlWorkersPerFile" type="range" min="1" max="16" value="4" />
-              <span class="hint">1 MiB chunks fetched in parallel per file</span>
+              <span class="hint" data-i18n="dl.socketsHint">1 MiB chunks fetched in parallel per file</span>
             </div>
           </div>
-          <p class="hint mt-xs">Telegram stops answering if an account downloads with more than about 4 connections in total, so 1 file &times; 4 is fastest. TeleFreight steps down by itself if a download stalls.</p>
+          <p class="hint mt-xs" data-i18n="dl.limitNote">Telegram stops answering if an account downloads with more than about 4 connections in total, so 1 file × 4 is fastest. TeleFreight steps down by itself if a download stalls.</p>
           <label class="checkbox-row mt-sm">
             <input id="dlVerify" type="checkbox" checked />
-            <span>Check files against a <code>.sha256</code> file if one is selected</span>
+            <span data-i18n-html="dl.verify">Check files against a <code>.sha256</code> file if one is selected</span>
           </label>
           <label class="checkbox-row mt-xs">
             <input id="dlExtract" type="checkbox" />
-            <span>Extract with 7-Zip when done (into the same folder; existing files are never overwritten)</span>
+            <span data-i18n="dl.extract">Extract with 7-Zip when done (into the same folder; existing files are never overwritten)</span>
           </label>
           <label class="checkbox-row mt-xs">
             <input id="dlDeleteAfter" type="checkbox" disabled />
-            <span>Then delete the archive volumes, only if extraction finished without errors or warnings</span>
+            <span data-i18n="dl.deleteAfter">Then delete the archive volumes, only if extraction finished without errors or warnings</span>
           </label>
         </div>
 
@@ -371,8 +361,8 @@
       </div>
 
       <div class="drawer-footer">
-        <button class="btn btn--ghost" data-close="downloadOverlay" type="button">Cancel</button>
-        <button id="btnSubmitDownload" class="btn btn--primary" type="button">Download Selected</button>
+        <button class="btn btn--ghost" data-close="downloadOverlay" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="btnSubmitDownload" class="btn btn--primary" type="button" data-i18n="dl.submit">Download Selected</button>
       </div>
     </div>
   </div>
@@ -382,17 +372,17 @@
     <div class="modal" role="dialog" aria-labelledby="fsTitle">
       <div class="drawer-header">
         <div>
-          <h2 id="fsTitle">Browse Local Storage</h2>
+          <h2 id="fsTitle" data-i18n="fs.title">Browse Local Storage</h2>
           <p id="fsCurrentPath" class="mono-dim"></p>
         </div>
-        <button class="icon-btn" data-close="fsOverlay" type="button" aria-label="Close">&times;</button>
+        <button class="icon-btn" data-close="fsOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
       </div>
       <div class="fs-drives" id="fsDrivesBar"></div>
       <div class="fs-list" id="fsEntriesList"></div>
       <div class="drawer-footer">
-        <button id="btnFsUp" class="btn btn--ghost" type="button">&uarr; Parent Folder</button>
+        <button id="btnFsUp" class="btn btn--ghost" type="button" data-i18n="fs.parent">↑ Parent Folder</button>
         <div class="spacer"></div>
-        <button id="btnFsSelectDir" class="btn btn--primary" type="button">Use This Folder</button>
+        <button id="btnFsSelectDir" class="btn btn--primary" type="button" data-i18n="fs.useFolder">Use This Folder</button>
       </div>
     </div>
   </div>
@@ -402,66 +392,66 @@
     <div class="drawer" role="dialog" aria-labelledby="settingsTitle">
       <div class="drawer-header">
         <div>
-          <h2 id="settingsTitle">Account &amp; Engine Settings</h2>
-          <p class="muted">MTProto user authentication &amp; local staging defaults.</p>
+          <h2 id="settingsTitle" data-i18n="settings.title">Account &amp; Engine Settings</h2>
+          <p class="muted" data-i18n="settings.subtitle">MTProto user authentication &amp; local staging defaults.</p>
         </div>
-        <button class="icon-btn" data-close="settingsOverlay" type="button" aria-label="Close">&times;</button>
+        <button class="icon-btn" data-close="settingsOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
       </div>
 
       <div class="drawer-body">
         <!-- Auth Card -->
         <div class="sub-panel">
-          <div class="sub-panel-title">1. Telegram API Credentials</div>
-          <p class="muted small">
+          <div class="sub-panel-title" data-i18n="settings.credsTitle">1. Telegram API Credentials</div>
+          <p class="muted small" data-i18n-html="settings.credsHelp">
             Register an app at <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> to get your personal MTProto API ID and API Hash. Stored locally in <code>data\config.json</code> in the TeleFreight folder.
           </p>
           <div class="form-grid mt-sm">
             <div class="field">
-              <label for="cfgApiId">API ID</label>
+              <label for="cfgApiId" data-i18n="settings.apiId">API ID</label>
               <input id="cfgApiId" type="number" placeholder="12345678" class="mono" />
             </div>
             <div class="field">
-              <label for="cfgApiHash">API Hash</label>
-              <input id="cfgApiHash" type="password" placeholder="32-char hex hash" class="mono" />
+              <label for="cfgApiHash" data-i18n="settings.apiHash">API Hash</label>
+              <input id="cfgApiHash" type="password" data-i18n-ph="settings.apiHashPh" placeholder="32-char hex hash" class="mono" />
             </div>
           </div>
           <div class="mt-sm">
-            <button id="btnSaveCreds" class="btn btn--secondary btn--sm" type="button">Save API Credentials</button>
+            <button id="btnSaveCreds" class="btn btn--secondary btn--sm" type="button" data-i18n="settings.saveCreds">Save API Credentials</button>
           </div>
         </div>
 
         <div class="sub-panel" id="authLoginPanel">
-          <div class="sub-panel-title">2. Telegram User Session</div>
+          <div class="sub-panel-title" data-i18n="settings.sessionTitle">2. Telegram User Session</div>
           <div id="authSignedInBox" class="hidden">
             <div class="signed-in-card">
               <div>
                 <strong id="signedInName"></strong>
                 <div id="signedInMeta" class="mono-dim small"></div>
               </div>
-              <button id="btnLogout" class="btn btn--danger btn--sm" type="button">Sign Out</button>
+              <button id="btnLogout" class="btn btn--danger btn--sm" type="button" data-i18n="settings.signOut">Sign Out</button>
             </div>
           </div>
 
           <div id="authFlowBox">
             <div class="field">
-              <label for="authPhone">Phone Number (with country code)</label>
+              <label for="authPhone" data-i18n="settings.phone">Phone Number (with country code)</label>
               <div class="input-row">
                 <input id="authPhone" type="text" placeholder="+12285551234" class="mono" />
-                <button id="btnSendCode" class="btn btn--primary btn--sm" type="button">Send Code</button>
+                <button id="btnSendCode" class="btn btn--primary btn--sm" type="button" data-i18n="settings.sendCode">Send Code</button>
               </div>
             </div>
 
             <div id="authCodeStep" class="form-grid mt-sm hidden">
               <div class="field">
-                <label for="authCode">Login Code (from Telegram)</label>
+                <label for="authCode" data-i18n="settings.code">Login Code (from Telegram)</label>
                 <input id="authCode" type="text" placeholder="12345" class="mono" />
               </div>
               <div class="field">
-                <label for="auth2fa">2FA Password (if enabled)</label>
-                <input id="auth2fa" type="password" placeholder="Optional unless prompted" />
+                <label for="auth2fa" data-i18n="settings.twofa">2FA Password (if enabled)</label>
+                <input id="auth2fa" type="password" data-i18n-ph="settings.twofaPh" placeholder="Optional unless prompted" />
               </div>
               <div class="field field--full">
-                <button id="btnVerifyCode" class="btn btn--primary btn--sm" type="button">Complete Sign-In</button>
+                <button id="btnVerifyCode" class="btn btn--primary btn--sm" type="button" data-i18n="settings.completeSignIn">Complete Sign-In</button>
               </div>
             </div>
           </div>
@@ -470,31 +460,31 @@
 
         <!-- Engine Settings -->
         <div class="sub-panel">
-          <div class="sub-panel-title">3. Local Engine &amp; Socket Pool</div>
+          <div class="sub-panel-title" data-i18n="settings.engineTitle">3. Local Engine &amp; Socket Pool</div>
           <div class="form-grid">
             <div class="field field--full">
-              <label for="cfgSevenZip">7-Zip Executable Path</label>
+              <label for="cfgSevenZip" data-i18n="settings.sevenZip">7-Zip Executable Path</label>
               <input id="cfgSevenZip" type="text" class="mono" placeholder="C:\Program Files\7-Zip\7z.exe" />
             </div>
             <div class="field field--full">
-              <label for="cfgStagingDir">Auto-Split Staging Directory (needs room for a full copy of the pack)</label>
+              <label for="cfgStagingDir" data-i18n="settings.stagingDir">Auto-Split Staging Directory (needs room for a full copy of the pack)</label>
               <input id="cfgStagingDir" type="text" class="mono" />
             </div>
             <div class="field">
-              <label for="cfgMaxSockets">Global Max MTProto Sockets</label>
+              <label for="cfgMaxSockets" data-i18n="settings.maxSockets">Global Max MTProto Sockets</label>
               <input id="cfgMaxSockets" type="number" min="2" max="28" value="16" class="mono" />
             </div>
             <div class="field">
-              <label for="cfgDefaultCooldown">Default Commit Cooldown (s)</label>
+              <label for="cfgDefaultCooldown" data-i18n="settings.defaultCooldown">Default Commit Cooldown (s)</label>
               <input id="cfgDefaultCooldown" type="number" min="0.5" max="30" step="0.5" value="3.0" class="mono" />
             </div>
           </div>
           <label class="checkbox-row mt-sm">
             <input id="cfgAutoStepdown" type="checkbox" checked />
-            <span>Automatically reduce workers/file by 25% if repeated FloodWaits occur</span>
+            <span data-i18n="settings.autoStepdown">Automatically reduce workers/file by 25% if repeated FloodWaits occur</span>
           </label>
           <div class="mt-sm">
-            <button id="btnSaveEngine" class="btn btn--primary btn--sm" type="button">Save Engine Defaults</button>
+            <button id="btnSaveEngine" class="btn btn--primary btn--sm" type="button" data-i18n="settings.saveEngine">Save Engine Defaults</button>
           </div>
           <div id="engineMessage" class="alert hidden mt-sm"></div>
         </div>
@@ -502,6 +492,7 @@
     </div>
   </div>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

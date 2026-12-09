@@ -70,6 +70,8 @@ Double-click `start.bat`, or:
 
 It opens <http://127.0.0.1:8790> in your browser. Close the console window to stop it.
 
+The dashboard is in **English and Spanish**: use the **EN | ES** toggle in the top bar (it starts in Spanish if your browser is set to Spanish, and remembers your choice). Event-log messages from the server are in English.
+
 Environment variables: `TELEFREIGHT_PORT` (default `8790`), `TELEFREIGHT_HOST` (default `127.0.0.1`), `TELEFREIGHT_NO_BROWSER=1`.
 
 Then in the dashboard: enter your API ID and hash, sign in with your phone number, and create a job. Try a small job to Saved Messages first.

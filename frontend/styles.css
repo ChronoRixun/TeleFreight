@@ -1299,3 +1299,28 @@ input[type="range"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Language toggle ---------- */
+.lang-toggle {
+  display: inline-flex;
+  border: 1px solid var(--bulkhead-hi);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-right: 4px;
+}
+.lang-btn {
+  background: transparent;
+  border: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.lang-btn:hover {
+  color: var(--ink-primary);
+}
+.lang-btn--active {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}

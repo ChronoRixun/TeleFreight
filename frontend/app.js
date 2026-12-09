@@ -22,6 +22,16 @@
     },
   };
 
+  // Translations (frontend/i18n.js). Named tr/trn because `t` is used for telemetry below.
+  const I18N = window.TF_I18N;
+  const tr = I18N.t;
+  const trn = I18N.tn;
+  const statusLabel = (s) => tr(`status.${s}`);
+  const partLabel = (s) => tr(`part.${s}`);
+
+  // The server names the Saved Messages chat in English; show it in the current language.
+  const chatTitle = (ch) => (ch.kind === "saved" ? tr("composer.savedMessages") : ch.title);
+
   const isDownload = (job) => job && job.mode === "download";
   // Download parts use their own states; reuse the upload colours for them.
   const PART_CSS = { downloading: "uploading", saved: "posted" };
@@ -87,12 +97,14 @@
 
     ws.onopen = () => {
       $("wsDot").className = "dot dot--ok";
-      $("wsLabel").textContent = "Live telemetry (2 Hz)";
+      $("wsLabel").dataset.i18n = "ws.live";
+      $("wsLabel").textContent = tr("ws.live");
     };
 
     ws.onclose = () => {
       $("wsDot").className = "dot dot--warn";
-      $("wsLabel").textContent = "Reconnecting…";
+      $("wsLabel").dataset.i18n = "ws.reconnecting";
+      $("wsLabel").textContent = tr("ws.reconnecting");
       setTimeout(connectWs, 1500);
     };
 
@@ -159,26 +171,26 @@
       pillText.textContent = `${label} · DC${acc.dc_id || "?"}`;
       if (acc.is_premium) {
         tierBadge.className = "badge badge--amber";
-        tierBadge.textContent = "PREMIUM · 4 GB";
+        tierBadge.textContent = tr("rail.tierPremium");
       } else {
         tierBadge.className = "badge badge--neutral";
-        tierBadge.textContent = "STANDARD · 2 GB";
+        tierBadge.textContent = tr("rail.tierStandard");
       }
     } else {
       pill.className = "status-pill status-pill--offline";
-      pillText.textContent = acc.has_credentials ? "Sign in required" : "Configure Telegram API";
+      pillText.textContent = tr(acc.has_credentials ? "rail.signInRequired" : "rail.configureApi");
       tierBadge.className = "badge badge--neutral";
-      tierBadge.textContent = "NOT CONNECTED";
+      tierBadge.textContent = tr("rail.notConnected");
     }
 
     cryptgBadge.className = acc.cryptg_enabled ? "badge badge--teal" : "badge badge--crimson";
-    cryptgBadge.textContent = acc.cryptg_enabled ? "CRYPTG ON" : "PYAES FALLBACK";
+    cryptgBadge.textContent = tr(acc.cryptg_enabled ? "rail.cryptgOn" : "rail.cryptgOff");
 
     const flood = snap.telemetry?.flood_wait_s || 0;
     const fb = $("floodBanner");
     if (flood > 0.1) {
       fb.classList.remove("hidden");
-      $("floodBannerText").textContent = `${snap.telemetry.flood_reason || "FLOOD WAIT"} · ${Math.ceil(flood)}s`;
+      $("floodBannerText").textContent = `${snap.telemetry.flood_reason || tr("rail.floodWait")} · ${Math.ceil(flood)}s`;
     } else {
       fb.classList.add("hidden");
     }
@@ -194,7 +206,7 @@
 
     const aj = snap.active_job;
     if (aj && aj.parts && aj.parts.length > 0 && isDownload(aj)) {
-      $("kpiNextCommit").textContent = `${aj.parts_posted || 0}/${aj.parts.length} saved`;
+      $("kpiNextCommit").textContent = tr("kpi.saved", { done: aj.parts_posted || 0, total: aj.parts.length });
     } else if (aj && aj.parts && aj.parts.length > 0) {
       if (aj.status === "completed") {
         $("kpiNextCommit").textContent = `${aj.parts.length}/${aj.parts.length}`;
@@ -309,15 +321,15 @@
 
   function renderJobRoster(snap) {
     const jobs = snap.jobs || [];
-    $("jobCountBadge").textContent = `${jobs.length} job${jobs.length === 1 ? "" : "s"}`;
+    $("jobCountBadge").textContent = trn("roster.jobs", jobs.length);
     const listEl = $("jobList");
 
     if (jobs.length === 0) {
       listEl.innerHTML = `
         <div class="empty-roster">
-          <p>No upload manifests queued.</p>
-          <p class="muted">Create a job to push split mod archives concurrently while keeping channel order intact.</p>
-          <button id="btnEmptyNewJob" class="btn btn--primary btn--sm" type="button">Create First Job</button>
+          <p>${escHtml(tr("roster.empty1"))}</p>
+          <p class="muted">${escHtml(tr("roster.empty2"))}</p>
+          <button id="btnEmptyNewJob" class="btn btn--primary btn--sm" type="button">${escHtml(tr("roster.createFirst"))}</button>
         </div>`;
       const btn = $("btnEmptyNewJob");
       if (btn) btn.onclick = openComposer;
@@ -334,18 +346,19 @@
             ? "progress-fill progress-fill--err"
             : "progress-fill";
         const selected = j.id === state.selectedJobId ? "selected" : "";
-        const dryTag = j.dry_run ? `<span class="badge badge--amber">DRY</span> ` : "";
-        const dlTag = isDownload(j) ? `<span class="badge badge--teal">&darr; DL</span> ` : "";
-        const chatLabel = escHtml(j.target_channel_title || j.target_channel_id);
+        const dryTag = j.dry_run ? `<span class="badge badge--amber">${escHtml(tr("tag.dry"))}</span> ` : "";
+        const dlTag = isDownload(j) ? `<span class="badge badge--teal">${escHtml(tr("tag.dl"))}</span> ` : "";
+        const chat = j.target_channel_title || j.target_channel_id;
+        const counts = { done: j.parts_posted || 0, total: j.parts_total || 0 };
         return `
           <div class="job-card ${selected}" data-job-id="${escHtml(j.id)}">
             <div class="job-card-top">
               <div class="job-card-name">${dlTag}${dryTag}${escHtml(j.name)}</div>
-              <span class="badge ${statusBadgeClass(j.status)}">${escHtml(j.status.toUpperCase())}</span>
+              <span class="badge ${statusBadgeClass(j.status)}">${escHtml(statusLabel(j.status))}</span>
             </div>
             <div class="job-card-meta">
-              <span>${isDownload(j) ? `From ${chatLabel}` : chatLabel}</span>
-              <span>${j.parts_posted || 0}/${j.parts_total || 0} ${isDownload(j) ? "saved" : "posted"}</span>
+              <span>${escHtml(isDownload(j) ? tr("roster.from", { chat }) : chat)}</span>
+              <span>${escHtml(tr(isDownload(j) ? "roster.saved" : "roster.posted", counts))}</span>
             </div>
             <div class="job-card-meta">
               <span>${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)}</span>
@@ -373,7 +386,7 @@
   /* ---------- Active Job + Cargo Conveyor Matrix ---------- */
   function buildTilesHtml(parts, nextCommit) {
     if (!parts.length) {
-      return `<div class="muted small">Parts will appear here once 7-Zip splitting completes.</div>`;
+      return `<div class="muted small">${escHtml(tr("parts.waitingForSplit"))}</div>`;
     }
     return parts
       .map((p) => {
@@ -381,25 +394,18 @@
         const idxStr = String(p.part_index).padStart(2, "0");
         const css = PART_CSS[p.status] || p.status;
         const done = css === "posted" || p.status === "staged";
-        let tagLabel = p.status;
+        let tagLabel = partLabel(p.status);
         let holdNote = "";
-        if (p.status === "saved") {
-          tagLabel = "SAVED";
-        } else if (p.status === "downloading") {
+        if (p.status === "downloading" || p.status === "uploading") {
           tagLabel = p.speed_mbps > 0 ? `${p.speed_mbps.toFixed(1)} MB/s` : `${pct}%`;
         } else if (p.status === "staged") {
-          tagLabel = "STAGED";
-          holdNote = `<div class="part-hold-note">ORDER HOLD &middot; waiting for #${String(nextCommit).padStart(2, "0")}</div>`;
-        } else if (p.status === "posted") {
-          tagLabel = p.tg_message_id ? `MSG #${p.tg_message_id}` : "POSTED";
-        } else if (p.status === "uploading") {
-          tagLabel = p.speed_mbps > 0 ? `${p.speed_mbps.toFixed(1)} MB/s` : `${pct}%`;
-        } else if (p.status === "committing") {
-          tagLabel = "POSTING…";
+          holdNote = `<div class="part-hold-note">${escHtml(tr("part.orderHold", { n: String(nextCommit).padStart(2, "0") }))}</div>`;
+        } else if (p.status === "posted" && p.tg_message_id) {
+          tagLabel = tr("part.msg", { id: p.tg_message_id });
         }
 
         return `
-          <div class="part-tile part-tile--${escHtml(css)}" title="${escHtml(p.filename)}${p.error_message ? "\nError: " + p.error_message : ""}">
+          <div class="part-tile part-tile--${escHtml(css)}" title="${escHtml(p.filename)}${p.error_message ? "\n" + escHtml(tr("part.errorPrefix")) + " " + escHtml(p.error_message) : ""}">
             <div class="part-top">
               <span class="part-idx">#${idxStr}</span>
               <span class="part-state-tag tag--${escHtml(css)}">${escHtml(tagLabel)}</span>
@@ -417,17 +423,19 @@
   }
 
   function subLineHtml(job, totalPct, partCount) {
+    const counts = { done: job.parts_posted || 0, total: partCount };
+    const bytes = `${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)`;
     if (isDownload(job)) {
       return `
-        From: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
+        ${escHtml(tr("job.from"))} <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
         &nbsp;&rarr;&nbsp; <span class="mono">${escHtml(job.source_path)}</span>
-        &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
-        &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${partCount} saved`;
+        &nbsp;&middot;&nbsp; ${bytes}
+        &nbsp;&middot;&nbsp; ${escHtml(tr("job.saved", counts))}`;
     }
     return `
-        Target: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
-        &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
-        &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${partCount} posted`;
+        ${escHtml(tr("job.target"))} <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
+        &nbsp;&middot;&nbsp; ${bytes}
+        &nbsp;&middot;&nbsp; ${escHtml(tr("job.posted", counts))}`;
   }
 
   function renderActiveJob(job, telemetry) {
@@ -438,15 +446,12 @@
         wrap.innerHTML = `
           <div class="deck-empty-state">
             <div class="deck-empty-inner">
-              <h3>Ready for heavy cargo</h3>
-              <p>
-                TeleFreight decouples parallel <code>upload.saveBigFilePart</code> transfers from sequential
-                <code>messages.sendMedia</code> channel commits. Parts upload at multi-socket speed and hold in the order buffer until their turn to post.
-              </p>
+              <h3>${escHtml(tr("deck.readyTitle"))}</h3>
+              <p>${tr("deck.readyBody")}</p>
               <div class="empty-cta-row">
-                <button id="btnDeckNewJob" class="btn btn--primary" type="button">+ New Upload Job</button>
-                <button id="btnDeckDownload" class="btn btn--secondary" type="button">&darr; Download Files</button>
-                <button id="btnDeckAuth" class="btn btn--ghost" type="button">Sign in to Telegram</button>
+                <button id="btnDeckNewJob" class="btn btn--primary" type="button">${escHtml(tr("deck.newUpload"))}</button>
+                <button id="btnDeckDownload" class="btn btn--secondary" type="button">${escHtml(tr("deck.downloadFiles"))}</button>
+                <button id="btnDeckAuth" class="btn btn--ghost" type="button">${escHtml(tr("deck.signIn"))}</button>
               </div>
             </div>
           </div>`;
@@ -479,10 +484,11 @@
     const canResume = ["paused", "failed"].includes(job.status);
     const isTerminal = ["completed", "cancelled"].includes(job.status);
 
-    const bannerTitle =
+    const bannerTitle = escHtml(
       job.status === "extracting"
-        ? `7-ZIP EXTRACTING INTO ${escHtml(job.source_path)}`
-        : `7-ZIP VOLUME SPLITTING (-mx=${job.compression_level}, ${job.split_volume_mb} MiB)`;
+        ? tr("job.extractBanner", { path: job.source_path })
+        : tr("job.splitBanner", { level: job.compression_level, mb: job.split_volume_mb })
+    );
     const splitBanner =
       job.status === "splitting" || job.status === "extracting"
         ? `
@@ -502,15 +508,21 @@
     const elapsedSec =
       job.started_at && job.completed_at ? Math.max(1, Math.round(job.completed_at - job.started_at)) : null;
 
+    const fact = (labelKey, value) =>
+      `<span>${escHtml(tr(labelKey))} <strong style="color:var(--ink-primary)">${escHtml(value)}</strong></span>`;
+    const modeText = tr(isDownload(job) ? "job.modeDownload" : job.mode === "autosplit" ? "job.modeAutosplit" : "job.modePresplit");
+    const shaText = job.compute_sha256 ? tr(isDownload(job) ? "job.verifySha" : "job.sha256") : tr("job.off");
+    const extractText = job.extract ? tr(job.delete_after_extract ? "job.extractYesDelete" : "job.extractYes") : tr("job.off");
+
     const controlStrip = isTerminal
       ? `
       <div class="live-tune-bar">
         <div class="tune-group mono-dim">
-          <span>Mode: <strong style="color:var(--ink-primary)">${isDownload(job) ? "Download" : job.mode === "autosplit" ? "Auto-Split 7z" : "Pre-Split"}</strong></span>
-          <span>Concurrency: <strong style="color:var(--ink-primary)">${job.parallel_files} &times; ${job.workers_per_file} sockets</strong></span>
-          ${elapsedSec !== null ? `<span>Duration: <strong style="color:var(--ink-primary)">${fmtEta(elapsedSec)}</strong></span>` : ""}
-          <span>Checksums: <strong style="color:var(--ink-primary)">${job.compute_sha256 ? (isDownload(job) ? "Verify .sha256" : "SHA-256") : "Off"}</strong></span>
-          ${isDownload(job) ? `<span>Extract: <strong style="color:var(--ink-primary)">${job.extract ? (job.delete_after_extract ? "Yes, then delete volumes" : "Yes") : "Off"}</strong></span>` : ""}
+          ${fact("job.mode", modeText)}
+          ${fact("job.concurrency", tr("job.concurrencyValue", { files: job.parallel_files, sockets: job.workers_per_file }))}
+          ${elapsedSec !== null ? fact("job.duration", fmtEta(elapsedSec)) : ""}
+          ${fact("job.checksums", shaText)}
+          ${isDownload(job) ? fact("job.extract", extractText) : ""}
         </div>
         <span class="mono-dim">${escHtml(job.source_path)}</span>
       </div>`
@@ -518,38 +530,45 @@
       <div class="live-tune-bar">
         <div class="tune-group">
           <label class="tune-inline">
-            <span>Parallel Files</span>
+            <span>${escHtml(tr("tune.parallelFiles"))}</span>
             <input id="liveParallel" type="number" min="1" max="6" value="${job.parallel_files}" />
           </label>
           <label class="tune-inline">
-            <span>Sockets / File</span>
+            <span>${escHtml(tr("tune.socketsPerFile"))}</span>
             <input id="liveWorkers" type="number" min="1" max="20" value="${job.workers_per_file}" />
           </label>
           ${isDownload(job) ? "" : `
           <label class="tune-inline">
-            <span>Commit Cooldown (s)</span>
+            <span>${escHtml(tr("tune.cooldown"))}</span>
             <input id="liveCooldown" type="number" min="0.5" max="30" step="0.5" value="${job.commit_cooldown_s}" />
           </label>`}
         </div>
-        <button id="btnApplyTune" class="btn btn--secondary btn--xs" type="button">Apply Live Tuning</button>
+        <button id="btnApplyTune" class="btn btn--secondary btn--xs" type="button">${escHtml(tr("tune.apply"))}</button>
       </div>`;
+
+    const button = (id, cls, key) =>
+      `<button id="${id}" class="btn ${cls} btn--sm" type="button">${escHtml(tr(key))}</button>`;
+    const legend = (items) =>
+      `<div class="conveyor-legend">${items
+        .map(([dot, key]) => `<span><i class="c-dot c-dot--${dot}"></i>${escHtml(tr(key))}</span>`)
+        .join("")}</div>`;
 
     wrap.innerHTML = `
       <div class="active-header">
         <div>
           <div class="active-title-row">
             <h3 class="active-title">${escHtml(job.name)}</h3>
-            <span class="badge ${statusBadgeClass(job.status)}">${escHtml(job.status.toUpperCase())}</span>
-            ${job.dry_run ? `<span class="badge badge--amber">DRY RUN</span>` : ""}
-            ${job.manifest_msg_id ? `<span class="badge badge--teal">MANIFEST #${job.manifest_msg_id}</span>` : ""}
+            <span class="badge ${statusBadgeClass(job.status)}">${escHtml(statusLabel(job.status))}</span>
+            ${job.dry_run ? `<span class="badge badge--amber">${escHtml(tr("job.dryRun"))}</span>` : ""}
+            ${job.manifest_msg_id ? `<span class="badge badge--teal">${escHtml(tr("job.manifest", { id: job.manifest_msg_id }))}</span>` : ""}
           </div>
           <div id="activeSubLine" class="active-sub">${subLineHtml(job, totalPct, parts.length)}</div>
         </div>
         <div class="active-controls">
-          ${isRunning ? `<button id="btnPauseJob" class="btn btn--secondary btn--sm" type="button">Pause</button>` : ""}
-          ${canResume ? `<button id="btnResumeJob" class="btn btn--primary btn--sm" type="button">Resume</button>` : ""}
-          ${!isTerminal ? `<button id="btnCancelJob" class="btn btn--ghost btn--sm" type="button">Cancel</button>` : ""}
-          <button id="btnDeleteJob" class="btn btn--danger btn--sm" type="button">Remove</button>
+          ${isRunning ? button("btnPauseJob", "btn--secondary", "job.pause") : ""}
+          ${canResume ? button("btnResumeJob", "btn--primary", "job.resume") : ""}
+          ${!isTerminal ? button("btnCancelJob", "btn--ghost", "job.cancel") : ""}
+          ${button("btnDeleteJob", "btn--danger", "job.remove")}
         </div>
       </div>
 
@@ -560,19 +579,10 @@
       <div class="conveyor-section">
         <div class="conveyor-head">
           ${isDownload(job) ? `
-          <h4>Download Files (${parts.length} File${parts.length === 1 ? "" : "s"})</h4>
-          <div class="conveyor-legend">
-            <span><i class="c-dot c-dot--posted"></i>Saved</span>
-            <span><i class="c-dot c-dot--uploading"></i>Downloading</span>
-            <span><i class="c-dot c-dot--queued"></i>Queued</span>
-          </div>` : `
-          <h4>Cargo Conveyor Matrix (${parts.length} Volume${parts.length === 1 ? "" : "s"})</h4>
-          <div class="conveyor-legend">
-            <span><i class="c-dot c-dot--posted"></i>Posted</span>
-            <span><i class="c-dot c-dot--staged"></i>Staged (Order Hold)</span>
-            <span><i class="c-dot c-dot--uploading"></i>Uploading</span>
-            <span><i class="c-dot c-dot--queued"></i>Queued</span>
-          </div>`}
+          <h4>${escHtml(trn("conveyor.downloadTitle", parts.length))}</h4>
+          ${legend([["posted", "legend.saved"], ["uploading", "legend.downloading"], ["queued", "legend.queued"]])}` : `
+          <h4>${escHtml(trn("conveyor.uploadTitle", parts.length))}</h4>
+          ${legend([["posted", "legend.posted"], ["staged", "legend.staged"], ["uploading", "legend.uploading"], ["queued", "legend.queued"]])}`}
         </div>
         <div id="conveyorGrid" class="conveyor-grid">${buildTilesHtml(parts, nextCommit)}</div>
       </div>
@@ -611,14 +621,14 @@
   /* ---------- Event Log ---------- */
   function renderEvents() {
     const el = $("eventLog");
-    $("logCount").textContent = `${state.events.length} entries`;
+    $("logCount").textContent = trn("log.entries", state.events.length);
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     el.innerHTML = state.events
       .map(
         (ev) => `
         <div class="log-row">
           <span class="log-ts">${fmtTime(ev.created_at)}</span>
-          <span class="log-lvl--${escHtml(ev.level)}">${escHtml(ev.level.toUpperCase())}</span>
+          <span class="log-lvl--${escHtml(ev.level)}">${escHtml(tr(`level.${ev.level}`))}</span>
           <span class="log-msg">${escHtml(ev.message)}</span>
         </div>`
       )
@@ -660,7 +670,7 @@
     $("valParallelFiles").textContent = String(pf);
     $("valWorkersPerFile").textContent = String(wf);
     $("valCooldown").textContent = `${cd.toFixed(1)}s`;
-    $("plannedSocketsLabel").textContent = `${pf} file${pf > 1 ? "s" : ""} × ${wf} sockets = ${pf * wf} total streams`;
+    $("plannedSocketsLabel").textContent = trn("composer.plannedValue", pf, { files: pf, sockets: wf, total: pf * wf });
   }
 
   async function loadChannels(refresh) {
@@ -670,14 +680,14 @@
       const sel = $("jobChannelSelect");
       const current = sel.value;
       if (state.channels.length === 0) {
-        sel.innerHTML = `<option value="me">Saved Messages (me) — sign in to load channels</option>`;
+        sel.innerHTML = `<option value="me">${escHtml(tr("composer.savedMessagesSignIn"))}</option>`;
         return;
       }
       sel.innerHTML = state.channels
         .map((ch) => {
-          const tag = ch.kind === "channel" ? "[Channel]" : ch.kind === "supergroup" ? "[Group]" : "";
+          const tag = ch.kind === "channel" ? tr("tag.channel") : ch.kind === "supergroup" ? tr("tag.group") : "";
           const handle = ch.username ? ` @${ch.username}` : "";
-          return `<option value="${escHtml(ch.id)}" data-title="${escHtml(ch.title)}">${tag} ${escHtml(ch.title)}${escHtml(handle)}</option>`;
+          return `<option value="${escHtml(ch.id)}" data-title="${escHtml(chatTitle(ch))}">${tag} ${escHtml(chatTitle(ch))}${escHtml(handle)}</option>`;
         })
         .join("");
       if (current && [...sel.options].some((o) => o.value === current)) {
@@ -713,7 +723,7 @@
       if (scan.mode === "presplit") {
         const warn =
           scan.oversize_count > 0
-            ? `<div class="alert alert--error mt-xs">${scan.oversize_count} file(s) exceed Telegram's ${scan.max_file_human} ceiling. Re-split at &le; 3900 MiB or switch to Auto-Split mode.</div>`
+            ? `<div class="alert alert--error mt-xs">${escHtml(tr("scan.oversize", { n: scan.oversize_count, max: scan.max_file_human }))}</div>`
             : "";
         const rows = scan.files
           .map(
@@ -722,25 +732,25 @@
               <span>#${String(f.index).padStart(2, "0")}</span>
               <span>${escHtml(f.name)}</span>
               <span>${escHtml(f.size_human)}</span>
-              <span>${f.oversize ? "OVERSIZE" : `${f.chunks} ch`}</span>
+              <span>${escHtml(f.oversize ? tr("scan.oversizeTag") : tr("scan.chunks", { n: f.chunks }))}</span>
             </div>`
           )
           .join("");
         box.innerHTML = `
           <div class="scan-summary">
-            <strong>${scan.file_count} naturally-sorted volume(s) &middot; ${escHtml(scan.total_human)}</strong>
-            <span class="mono-dim">Max per file: ${escHtml(scan.max_file_human)}</span>
+            <strong>${escHtml(tr("scan.volumes", { n: scan.file_count, size: scan.total_human }))}</strong>
+            <span class="mono-dim">${escHtml(tr("scan.maxPerFile", { max: scan.max_file_human }))}</span>
           </div>
           ${warn}
-          <div class="scan-table">${rows || '<div class="muted small">No files found in directory.</div>'}</div>`;
+          <div class="scan-table">${rows || `<div class="muted small">${escHtml(tr("scan.noFiles"))}</div>`}</div>`;
       } else {
         const zWarn = !scan.seven_zip_available
-          ? `<div class="alert alert--error mt-xs">7-Zip executable not found. Configure 7z.exe in Account &amp; Engine Settings.</div>`
-          : `<div class="mono-dim mt-xs">7-Zip detected: ${escHtml(scan.seven_zip_path)}</div>`;
+          ? `<div class="alert alert--error mt-xs">${escHtml(tr("scan.noSevenZip"))}</div>`
+          : `<div class="mono-dim mt-xs">${escHtml(tr("scan.sevenZipFound", { path: scan.seven_zip_path }))}</div>`;
         box.innerHTML = `
           <div class="scan-summary">
-            <strong>${scan.file_count} source file(s) &middot; ${escHtml(scan.total_human)}</strong>
-            <span class="badge badge--amber">~${scan.estimated_parts} output volume(s) @ ${scan.split_volume_mb} MiB</span>
+            <strong>${escHtml(tr("scan.sourceFiles", { n: scan.file_count, size: scan.total_human }))}</strong>
+            <span class="badge badge--amber">${escHtml(tr("scan.estimated", { n: scan.estimated_parts, mb: scan.split_volume_mb }))}</span>
           </div>
           ${zWarn}`;
       }
@@ -764,12 +774,12 @@
     const targetTitle = manualCh || (selOpt ? selOpt.dataset.title || selOpt.textContent : targetId);
 
     if (!sourcePath) {
-      errEl.textContent = "Choose or enter a source folder or archive path first.";
+      errEl.textContent = tr("composer.errNoSource");
       errEl.classList.remove("hidden");
       return;
     }
     if (!name) {
-      errEl.textContent = "Enter a package name for this job.";
+      errEl.textContent = tr("composer.errNoName");
       errEl.classList.remove("hidden");
       return;
     }
@@ -806,7 +816,8 @@
   }
 
   /* ---------- Download Drawer ---------- */
-  const CHAT_TAGS = { channel: "[Channel]", supergroup: "[Group]", group: "[Group]", dm: "[DM]", bot: "[Bot]", saved: "" };
+  const CHAT_TAG_KEYS = { channel: "tag.channel", supergroup: "tag.group", group: "tag.group", dm: "tag.dm", bot: "tag.bot" };
+  const chatTag = (kind) => (CHAT_TAG_KEYS[kind] ? tr(CHAT_TAG_KEYS[kind]) : "");
 
   // Same rule as backend/downloader.py package_stem(): 'Pack.7z.001' -> 'Pack'.
   const PKG_SUFFIX = /(?:\.(?:7z|zip|rar)\.\d{2,4}|\.part\d+\.rar|\.(?:7z|zip|rar)|\.sha256(?:sum)?|_manifest\.txt)$/i;
@@ -822,7 +833,7 @@
       const res = await api("GET", `/api/download/package?${params}`);
       const found = res.files || [];
       if (!found.length) {
-        showDlError(`Couldn't find other parts of ${packageStem(file.filename)} in this chat.`);
+        showDlError(tr("dl.packageNotFound", { name: packageStem(file.filename) }));
         return;
       }
       // Add any parts not loaded yet (they may be further back than the loaded page).
@@ -848,7 +859,7 @@
     if (manual) return manual;
     const sel = $("dlChatSelect");
     const opt = sel.options[sel.selectedIndex];
-    return opt ? opt.dataset.title || opt.textContent.trim() : "Saved Messages";
+    return opt ? opt.dataset.title || opt.textContent.trim() : tr("composer.savedMessages");
   }
 
   function showDlError(msg) {
@@ -882,13 +893,13 @@
       const sel = $("dlChatSelect");
       const current = sel.value;
       if (!chats.length) {
-        sel.innerHTML = `<option value="me">Saved Messages (me) — sign in to load chats</option>`;
+        sel.innerHTML = `<option value="me">${escHtml(tr("dl.savedMessagesSignIn"))}</option>`;
         return;
       }
       sel.innerHTML = chats
         .map((ch) => {
           const handle = ch.username ? ` @${ch.username}` : "";
-          return `<option value="${escHtml(ch.id)}" data-title="${escHtml(ch.title)}">${CHAT_TAGS[ch.kind] || ""} ${escHtml(ch.title)}${escHtml(handle)}</option>`;
+          return `<option value="${escHtml(ch.id)}" data-title="${escHtml(chatTitle(ch))}">${escHtml(chatTag(ch.kind))} ${escHtml(chatTitle(ch))}${escHtml(handle)}</option>`;
         })
         .join("");
       if (current && [...sel.options].some((o) => o.value === current)) sel.value = current;
@@ -926,7 +937,7 @@
     $("dlFilesBox").classList.remove("hidden");
     const list = $("dlFileList");
     if (!state.dl.files.length) {
-      list.innerHTML = `<div class="muted small">No files found in this chat${$("dlSearch").value.trim() ? " for that search" : ""}.</div>`;
+      list.innerHTML = `<div class="muted small">${escHtml(tr($("dlSearch").value.trim() ? "dl.noFilesSearch" : "dl.noFiles"))}</div>`;
     } else {
       list.innerHTML = state.dl.files
         .map((f) => {
@@ -934,7 +945,7 @@
           const date = f.date ? new Date(f.date * 1000).toLocaleDateString() : "";
           const caption = f.caption ? `<span class="dl-caption">${escHtml(f.caption.split("\n")[0])}</span>` : "";
           const pkgBtn = packageStem(f.filename)
-            ? `<button type="button" class="btn btn--ghost btn--xs dl-pkg-btn" data-pkg="${f.message_id}" title="Select every part of ${escHtml(packageStem(f.filename))}">Package</button>`
+            ? `<button type="button" class="btn btn--ghost btn--xs dl-pkg-btn" data-pkg="${f.message_id}" title="${escHtml(tr("dl.packageTitle", { name: packageStem(f.filename) }))}">${escHtml(tr("dl.package"))}</button>`
             : `<span></span>`;
           return `
             <label class="dl-row ${sel ? "dl-row--selected" : ""}" title="${escHtml(f.filename)}">
@@ -978,18 +989,18 @@
     let total = 0;
     state.dl.selected.forEach((f) => (total += f.size_bytes));
     const n = state.dl.selected.size;
-    $("dlSelectionLabel").textContent = n ? `${n} selected · ${fmtBytes(total)}` : "0 selected";
+    $("dlSelectionLabel").textContent = n ? tr("dl.selected", { n, size: fmtBytes(total) }) : tr("dl.selectedNone");
   }
 
   async function submitDownload() {
     showDlError("");
     if (!state.dl.selected.size) {
-      showDlError("Load a chat's files and select at least one.");
+      showDlError(tr("dl.errNoSelection"));
       return;
     }
     const dest = $("dlDestDir").value.trim();
     if (!dest) {
-      showDlError("Choose a folder to save the files to.");
+      showDlError(tr("dl.errNoDest"));
       return;
     }
     const payload = {
@@ -1046,7 +1057,7 @@
       list.innerHTML = (res.entries || [])
         .map((e) => {
           const cls = e.is_dir ? "fs-entry--dir" : "fs-entry--file";
-          const prefix = e.is_dir ? "[DIR] " : "      ";
+          const prefix = e.is_dir ? tr("fs.dir") : "      ";
           return `
             <div class="fs-entry ${cls}" data-path="${escHtml(e.path)}" data-dir="${e.is_dir ? "1" : "0"}">
               <span>${prefix}${escHtml(e.name)}</span>
@@ -1085,7 +1096,11 @@
 
     if (cfg.api_id) $("cfgApiId").value = cfg.api_id;
     $("cfgApiHash").value = "";
-    $("cfgApiHash").placeholder = cfg.has_api_hash ? `Saved (${cfg.api_hash_preview})` : "32-char hex hash";
+    if (cfg.has_api_hash) delete $("cfgApiHash").dataset.i18nPh;
+    else $("cfgApiHash").dataset.i18nPh = "settings.apiHashPh";
+    $("cfgApiHash").placeholder = cfg.has_api_hash
+      ? tr("settings.apiHashSaved", { preview: cfg.api_hash_preview })
+      : tr("settings.apiHashPh");
     $("cfgSevenZip").value = cfg.seven_zip_path || "";
     $("cfgStagingDir").value = cfg.staging_dir || "";
     $("cfgMaxSockets").value = cfg.max_total_sockets || 16;
@@ -1102,7 +1117,7 @@
       $("authFlowBox").classList.add("hidden");
       const name = [auth.user.first_name, auth.user.last_name].filter(Boolean).join(" ") || auth.user.username || auth.user.phone;
       $("signedInName").textContent = `${name}${auth.user.username ? " (@" + auth.user.username + ")" : ""}`;
-      const tier = auth.is_premium ? "Telegram Premium — 4 GB cap (3900 MiB safe split)" : "Standard Account — 2 GB cap (1950 MiB safe split)";
+      const tier = tr(auth.is_premium ? "settings.tierPremium" : "settings.tierStandard");
       $("signedInMeta").textContent = `DC${auth.dc_id || "?"} · ${tier}`;
     } else {
       $("authSignedInBox").classList.add("hidden");
@@ -1120,8 +1135,38 @@
     el.classList.remove("hidden");
   }
 
+  /* ---------- Language ---------- */
+  // Re-draw everything built by this script in the current language. (Static page
+  // text is handled by I18N.apply(); server event messages stay in English.)
+  function refreshLanguage() {
+    document.querySelectorAll(".lang-btn").forEach((b) => {
+      const on = b.dataset.lang === I18N.getLang();
+      b.classList.toggle("lang-btn--active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    state.renderedJobKey = null; // force a full re-render of the job view
+    if (state.snapshot) {
+      handleSnapshot(state.snapshot);
+    } else {
+      renderActiveJob(null, null);
+    }
+    renderEvents();
+    updatePlannedSockets();
+    updateDlSelectionLabel();
+    if (!$("dlFilesBox").classList.contains("hidden")) renderDlFiles();
+    // Chat lists include the translated "Saved Messages" entry: rebuild them if loaded.
+    if (state.channels.length) loadChannels(false);
+    if ($("dlChatSelect").options.length > 1) loadDlChats(false);
+  }
+
   /* ---------- Event Wiring ---------- */
   function bindEvents() {
+    document.querySelectorAll(".lang-btn").forEach((b) => {
+      b.onclick = () => {
+        if (I18N.setLang(b.dataset.lang)) refreshLanguage();
+      };
+    });
+
     $("btnOpenComposer").onclick = openComposer;
     $("btnOpenSettings").onclick = openSettings;
 
@@ -1184,13 +1229,13 @@
       const apiId = Number($("cfgApiId").value);
       const apiHash = $("cfgApiHash").value.trim();
       if (!apiId || !apiHash) {
-        showAlert("authMessage", "Enter both API ID and API Hash.", false);
+        showAlert("authMessage", tr("settings.errCreds"), false);
         return;
       }
       try {
         const st = await api("POST", "/api/auth/credentials", { api_id: apiId, api_hash: apiHash });
         renderAuthPanel(st);
-        showAlert("authMessage", "API credentials saved. You can now send a login code.", true);
+        showAlert("authMessage", tr("settings.credsSaved"), true);
       } catch (err) {
         showAlert("authMessage", err.message, false);
       }
@@ -1199,13 +1244,13 @@
     $("btnSendCode").onclick = async () => {
       const phone = $("authPhone").value.trim();
       if (!phone) {
-        showAlert("authMessage", "Enter your phone number with country code (e.g. +12285551234).", false);
+        showAlert("authMessage", tr("settings.errPhone"), false);
         return;
       }
       try {
         await api("POST", "/api/auth/start", { phone });
         $("authCodeStep").classList.remove("hidden");
-        showAlert("authMessage", `Login code sent to ${phone}. Check your Telegram app.`, true);
+        showAlert("authMessage", tr("settings.codeSent", { phone }), true);
       } catch (err) {
         showAlert("authMessage", err.message, false);
       }
@@ -1217,11 +1262,11 @@
       try {
         const res = await api("POST", "/api/auth/verify", { code, password });
         if (res.step === "2fa_required") {
-          showAlert("authMessage", "Two-step verification enabled — enter your 2FA password and click Complete Sign-In again.", false);
+          showAlert("authMessage", tr("settings.need2fa"), false);
           $("auth2fa").focus();
         } else if (res.step === "authorized") {
           renderAuthPanel(res.status);
-          showAlert("authMessage", "Signed in successfully. Channels are ready in the New Job composer.", true);
+          showAlert("authMessage", tr("settings.signedIn"), true);
           loadChannels(true);
         }
       } catch (err) {
@@ -1232,7 +1277,7 @@
     $("btnLogout").onclick = async () => {
       const st = await api("POST", "/api/auth/logout");
       renderAuthPanel(st);
-      showAlert("authMessage", "Signed out.", true);
+      showAlert("authMessage", tr("settings.signedOut"), true);
     };
 
     $("btnSaveEngine").onclick = async () => {
@@ -1244,7 +1289,7 @@
           commit_cooldown_s: Number($("cfgDefaultCooldown").value),
           auto_stepdown_on_flood: $("cfgAutoStepdown").checked,
         });
-        showAlert("engineMessage", "Engine defaults saved.", true);
+        showAlert("engineMessage", tr("settings.engineSaved"), true);
       } catch (err) {
         showAlert("engineMessage", err.message, false);
       }
@@ -1259,6 +1304,8 @@
     });
   }
 
+  I18N.apply();
   bindEvents();
+  refreshLanguage();
   connectWs();
 })();
