@@ -28,9 +28,12 @@ from .downloader import (
     document_location,
     download_chunks,
     download_file_parallel,
+    first_volumes,
+    package_stem,
     parse_sha256_file,
     safe_filename,
     unique_path,
+    volumes_of,
 )
 from .models import CreateDownloadRequest, CreateJobRequest, TuneJobRequest
 from .mtproto_pool import (
@@ -41,9 +44,11 @@ from .mtproto_pool import (
 )
 from .splitter import (
     _sanitize_archive_name,
+    archive_unpacked_size,
     calc_total_chunks,
     check_staging_space,
     compute_sha256,
+    extract_archive,
     human_bytes,
     natural_sort_key,
     remove_job_staging,
@@ -399,7 +404,7 @@ class UploadCoordinator:
         if rt:
             rt.pause_event.clear()
         job = await self.db.get_job(job_id, include_parts=False)
-        if job and job["status"] in ("running", "queued", "flood_wait", "splitting", "hashing"):
+        if job and job["status"] in ("running", "queued", "flood_wait", "splitting", "hashing", "extracting"):
             await self.db.update_job(job_id, status="paused")
             await self.emit_event("info", f"Paused job '{job['name']}'", job_id=job_id)
         await self._push_snapshot()
@@ -1005,6 +1010,11 @@ class UploadCoordinator:
         except OSError as exc:
             raise ValueError(f"Can't use download folder {dest}: {exc}") from exc
 
+        if req.extract:
+            seven = load_config().get("seven_zip_path")
+            if not seven or not Path(seven).is_file():
+                raise ValueError("Extracting needs 7-Zip. Install it or set 7z.exe in Account & Engine.")
+
         ids = list(dict.fromkeys(req.message_ids))
         msgs = await self.tg.get_documents(req.chat_id, ids)
         if not msgs:
@@ -1064,6 +1074,8 @@ class UploadCoordinator:
                 "post_manifest": False,
                 "cleanup_staging": False,
                 "dry_run": False,
+                "extract": req.extract,
+                "delete_after_extract": req.extract and req.delete_after_extract,
             }
         )
         await self.db.add_parts(job["id"], parts_to_add)
@@ -1110,6 +1122,11 @@ class UploadCoordinator:
 
         if job["compute_sha256"]:
             await self._verify_download_checksums(job_id, rt)
+            if rt.cancel_event.is_set():
+                return
+
+        if job["extract"]:
+            await self._extract_downloads(job_id, rt)
             if rt.cancel_event.is_set():
                 return
 
@@ -1345,6 +1362,8 @@ class UploadCoordinator:
             await rt.pause_event.wait()
             if rt.cancel_event.is_set():
                 return
+            if p.get("sha256") == expected[p["filename"]]:
+                continue  # already checked on an earlier run (e.g. before a failed extract)
             final_path = Path(p["file_path"])
             digest = await compute_sha256(final_path, rt.cancel_event, rt.pause_event)
             await self.db.update_part(p["id"], sha256=digest)
@@ -1372,6 +1391,74 @@ class UploadCoordinator:
         await self.emit_event(
             "info", f"All {len(targets)} file(s) match the .sha256 checksums.", job_id=job_id
         )
+
+    async def _extract_downloads(self, job_id: str, rt: JobRuntime) -> None:
+        """Extract each downloaded archive into the download folder with 7-Zip, and
+        optionally delete its volumes, but only after a completely clean extract."""
+        job = await self.db.get_job(job_id, include_parts=True)
+        assert job is not None
+        saved = {p["filename"]: p for p in job["parts"] if p["status"] == "saved"}
+        firsts = first_volumes(sorted(saved, key=natural_sort_key))
+        if not firsts:
+            await self.emit_event("info", "Nothing to extract: no archive among the downloaded files.", job_id=job_id)
+            return
+
+        seven = load_config().get("seven_zip_path")
+        if not seven or not Path(seven).is_file():
+            raise RuntimeError("7-Zip not found. Install it or set 7z.exe in Account & Engine, then press Resume.")
+        dest = Path(job["source_path"])
+        await self._set_phase(job_id, rt, "extracting")
+
+        for first in firsts:
+            archive = Path(saved[first]["file_path"])
+            if not archive.is_file():
+                # Volumes deleted after a clean extract on an earlier run.
+                continue
+            await rt.pause_event.wait()
+            if rt.cancel_event.is_set():
+                return
+
+            need = await archive_unpacked_size(seven, archive)
+            free = (await asyncio.to_thread(shutil.disk_usage, dest)).free
+            margin = 512 * 1024 * 1024
+            if free < need + margin:
+                raise RuntimeError(
+                    f"Not enough space to extract {first}: it needs about {human_bytes(need)}, "
+                    f"and {dest.anchor or dest} has {human_bytes(free)} free."
+                )
+
+            await self.emit_event("info", f"Extracting {first} ({human_bytes(need)}) into {dest}...", job_id=job_id)
+            rt.split_pct, rt.split_line = 0, first
+
+            async def on_progress(pct: int, line: str) -> None:
+                rt.split_pct, rt.split_line = pct, line
+
+            clean = await extract_archive(
+                seven, archive, dest,
+                cancel_event=rt.cancel_event, pause_event=rt.pause_event, on_progress=on_progress,
+            )
+            if not clean:
+                await self.emit_event(
+                    "warn",
+                    f"7-Zip extracted {first} with warnings, so its volumes were kept. Check the extracted files.",
+                    job_id=job_id,
+                )
+                continue
+            await self.emit_event("info", f"Extracted {first}.", job_id=job_id)
+
+            if job["delete_after_extract"]:
+                removed = 0
+                for name in volumes_of(first, list(saved)):
+                    try:
+                        Path(saved[name]["file_path"]).unlink()
+                        removed += 1
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        await self.emit_event("warn", f"Couldn't delete {name}: {exc}", job_id=job_id)
+                await self.emit_event(
+                    "info", f"Deleted {removed} archive volume(s) of {first} after a clean extract.", job_id=job_id
+                )
 
     async def _simulate_upload(
         self,
@@ -1655,12 +1742,9 @@ def _bytes_in_chunks(bitset: bytearray, total_chunks: int, size: int) -> int:
     return (count - 1) * DOWNLOAD_CHUNK + last_size if last_done else count * DOWNLOAD_CHUNK
 
 
-_VOLUME_SUFFIX = re.compile(r"(\.(7z|zip|rar)\.\d{2,4}|\.part\d+\.rar|\.(7z|zip|rar)|\.sha256)$", re.IGNORECASE)
-
-
 def _guess_package_name(filenames: list[str]) -> str:
     """'Pack.7z.001', 'Pack.7z.002', 'Pack.sha256' -> 'Pack'. Empty if the files don't share one name."""
-    stems = {_VOLUME_SUFFIX.sub("", f) for f in filenames if f}
+    stems = {package_stem(f) or f for f in filenames if f}
     return stems.pop() if len(stems) == 1 else ""
 
 

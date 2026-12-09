@@ -12,6 +12,12 @@ from .config import DB_PATH
 
 FINISHED_PART_STATUSES = ("posted", "saved")
 
+ADDED_JOB_COLUMNS = {
+    "extract": "INTEGER NOT NULL DEFAULT 0",
+    "delete_after_extract": "INTEGER NOT NULL DEFAULT 0",
+}
+BOOL_JOB_FLAGS = ("compute_sha256", "post_manifest", "cleanup_staging", "dry_run", "extract", "delete_after_extract")
+
 
 def bitset_create(total_chunks: int) -> bytearray:
     return bytearray((total_chunks + 7) // 8)
@@ -72,6 +78,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     post_manifest INTEGER NOT NULL DEFAULT 1,
     cleanup_staging INTEGER NOT NULL DEFAULT 0,
     dry_run INTEGER NOT NULL DEFAULT 0,
+    extract INTEGER NOT NULL DEFAULT 0,
+    delete_after_extract INTEGER NOT NULL DEFAULT 0,
     manifest_msg_id INTEGER,
     error_message TEXT,
     created_at REAL NOT NULL,
@@ -127,12 +135,19 @@ class Database:
         self._conn.row_factory = aiosqlite.Row
         await self._conn.executescript(SCHEMA_SQL)
         await self._conn.commit()
+        # Columns added after the first release: add them to existing databases.
+        cur = await self._conn.execute("PRAGMA table_info(jobs)")
+        have = {row[1] for row in await cur.fetchall()}
+        for col, ddl in ADDED_JOB_COLUMNS.items():
+            if col not in have:
+                await self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}")
+        await self._conn.commit()
         # Any job left in active states from an abrupt shutdown becomes paused so user can resume cleanly
         now = time.time()
         await self._conn.execute(
             """
             UPDATE jobs SET status = 'paused', updated_at = ?
-            WHERE status IN ('running', 'splitting', 'hashing', 'flood_wait')
+            WHERE status IN ('running', 'splitting', 'hashing', 'flood_wait', 'extracting')
             """,
             (now,),
         )
@@ -166,8 +181,9 @@ class Database:
                 workers_per_file, parallel_files, commit_cooldown_s,
                 split_volume_mb, compression_level, compute_sha256,
                 post_manifest, cleanup_staging, dry_run,
+                extract, delete_after_extract,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -190,6 +206,8 @@ class Database:
                 1 if data.get("post_manifest", True) else 0,
                 1 if data.get("cleanup_staging") else 0,
                 1 if data.get("dry_run") else 0,
+                1 if data.get("extract") else 0,
+                1 if data.get("delete_after_extract") else 0,
                 now,
                 now,
             ),
@@ -253,7 +271,7 @@ class Database:
         if not row:
             return None
         job = dict(row)
-        for flag in ("compute_sha256", "post_manifest", "cleanup_staging", "dry_run"):
+        for flag in BOOL_JOB_FLAGS:
             job[flag] = bool(job[flag])
         if include_parts:
             job["parts"] = await self.get_parts(job_id)
@@ -288,7 +306,7 @@ class Database:
         jobs: list[dict[str, Any]] = []
         for r in rows:
             job = dict(r)
-            for flag in ("compute_sha256", "post_manifest", "cleanup_staging", "dry_run"):
+            for flag in BOOL_JOB_FLAGS:
                 job[flag] = bool(job[flag])
             pcur = await self.conn.execute(
                 """

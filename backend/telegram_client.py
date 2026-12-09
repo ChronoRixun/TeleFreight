@@ -8,6 +8,23 @@ from telethon.crypto import aes as tg_aes
 from telethon.tl.types import Channel, Chat, InputMessagesFilterDocument, User
 
 from .config import FREE_MAX_BYTES, PREMIUM_MAX_BYTES, SESSION_PATH, load_config, save_config
+from .downloader import package_stem
+
+
+def _file_info(msg: Any) -> dict[str, Any] | None:
+    """What the download screen shows for one message's file; None if it has no file."""
+    doc = getattr(msg, "document", None)
+    if doc is None or not msg.file:
+        return None
+    return {
+        "message_id": msg.id,
+        "filename": msg.file.name or f"file_{msg.id}{msg.file.ext or ''}",
+        "size_bytes": int(doc.size),
+        "date": msg.date.timestamp() if msg.date else None,
+        "caption": (msg.message or "")[:300],
+        "mime_type": doc.mime_type or "",
+        "dc_id": doc.dc_id,
+    }
 
 
 class TelegramManager:
@@ -272,25 +289,41 @@ class TelegramManager:
             filter=InputMessagesFilterDocument,
         ):
             last_id = msg.id
-            doc = msg.document
-            if doc is None or not msg.file:
-                continue
-            files.append(
-                {
-                    "message_id": msg.id,
-                    "filename": msg.file.name or f"file_{msg.id}{msg.file.ext or ''}",
-                    "size_bytes": int(doc.size),
-                    "date": msg.date.timestamp() if msg.date else None,
-                    "caption": (msg.message or "")[:300],
-                    "mime_type": doc.mime_type or "",
-                    "dc_id": doc.dc_id,
-                }
-            )
+            info = _file_info(msg)
+            if info:
+                files.append(info)
         return {
             "files": files,
             # A short page means we reached the oldest file.
             "next_offset_id": last_id if last_id and len(files) >= limit else None,
         }
+
+    async def find_package(self, chat: str, filename: str, max_scan: int = 3000) -> list[dict[str, Any]]:
+        """Every file in `chat` belonging to the same package as `filename`
+        ('Pack.7z.001' -> all of Pack.7z.*, Pack.sha256, Pack_manifest.txt), oldest first.
+
+        Asks Telegram's search for the package name first; if that finds nothing more
+        than the file itself, falls back to scanning the chat's most recent files."""
+        assert self.client is not None, "Telegram client not connected"
+        stem = package_stem(filename)
+        if stem is None:
+            return []
+        entity = await self.resolve_target(chat)
+
+        async def collect(search: str | None, limit: int) -> dict[int, dict[str, Any]]:
+            found: dict[int, dict[str, Any]] = {}
+            async for msg in self.client.iter_messages(
+                entity, limit=limit, search=search, filter=InputMessagesFilterDocument
+            ):
+                info = _file_info(msg)
+                if info and package_stem(info["filename"]) == stem:
+                    found[msg.id] = info
+            return found
+
+        found = await collect(stem, max_scan)
+        if len(found) <= 1:
+            found.update(await collect(None, max_scan))
+        return sorted(found.values(), key=lambda f: f["message_id"])
 
     async def get_documents(self, chat: str, message_ids: list[int]) -> dict[int, Any]:
         """{message_id: message} for the given ids; missing/deleted messages are left out."""

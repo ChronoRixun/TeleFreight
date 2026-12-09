@@ -181,6 +181,159 @@ def set_process_suspended(pid: int, suspend: bool) -> bool:
         kernel32.CloseHandle(handle)
 
 
+async def run_7z(
+    cmd: list[str],
+    cancel_event: asyncio.Event | None = None,
+    pause_event: asyncio.Event | None = None,
+    on_progress: Callable[[int, str], Awaitable[None]] | None = None,
+) -> tuple[int, str]:
+    """Run a 7-Zip command, reporting `-bsp1` progress. Returns (exit code, stderr).
+
+    Clearing `pause_event` suspends the 7-Zip process until it's set again; setting
+    `cancel_event` stops it. 7-Zip is never left running (or frozen) if we leave early.
+    stdin is closed, so a password prompt fails at once instead of waiting forever.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    last_pct = -1
+    stderr_chunks: list[bytes] = []
+    suspended = False
+
+    async def read_stderr() -> None:
+        assert proc.stderr is not None
+        while True:
+            chunk = await proc.stderr.read(4096)
+            if not chunk:
+                break
+            stderr_chunks.append(chunk)
+
+    stderr_task = asyncio.create_task(read_stderr())
+
+    try:
+        assert proc.stdout is not None
+        buf = b""
+        while True:
+            if cancel_event and cancel_event.is_set():
+                if suspended:
+                    set_process_suspended(proc.pid, False)
+                    suspended = False
+                proc.terminate()
+                await proc.wait()
+                raise asyncio.CancelledError("7-Zip cancelled by user")
+
+            if pause_event is not None and proc.returncode is None:
+                want_paused = not pause_event.is_set()
+                if want_paused != suspended and set_process_suspended(proc.pid, want_paused):
+                    suspended = want_paused
+                if suspended:
+                    await asyncio.sleep(0.25)
+                    continue
+
+            try:
+                chunk = await asyncio.wait_for(proc.stdout.read(512), timeout=0.4)
+            except asyncio.TimeoutError:
+                if proc.returncode is not None:
+                    break
+                continue
+
+            if not chunk:
+                break
+            buf += chunk
+            # 7z uses \r for in-place progress updates
+            parts_lines = re.split(rb"[\r\n]+", buf)
+            buf = parts_lines[-1]
+            for line_b in parts_lines[:-1]:
+                line = line_b.decode("utf-8", errors="replace").strip()
+                m = _PCT_RE.search(line)
+                if m:
+                    pct = min(100, int(m.group(1)))
+                    if pct != last_pct:
+                        last_pct = pct
+                        if on_progress:
+                            await on_progress(pct, line)
+
+        rc = await proc.wait()
+        await stderr_task
+        return rc, b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
+    finally:
+        # If we're leaving early (task cancelled by delete/shutdown, or an error),
+        # don't leave 7-Zip running (or frozen) and writing to disk.
+        if suspended and proc.returncode is None:
+            set_process_suspended(proc.pid, False)
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+        if not stderr_task.done():
+            stderr_task.cancel()
+
+
+def _explain_7z_error(err: str) -> str:
+    low = err.lower()
+    if "wrong password" in low or "encrypted" in low or "enter password" in low:
+        return "the archive is password-protected (TeleFreight can't extract those; use 7-Zip directly)"
+    if "missing volume" in low or "unexpected end of archive" in low or "can not open the file as archive" in low:
+        return "part of the archive is missing or incomplete; make sure every volume was downloaded"
+    return err or "unknown error"
+
+
+async def archive_unpacked_size(seven_zip_path: str, archive: Path) -> int:
+    """Total size of the files inside an archive, from `7z l`. This also proves 7-Zip
+    can open it: a missing volume or a password fails here, before extraction starts."""
+    proc = await asyncio.create_subprocess_exec(
+        seven_zip_path, "l", "-slt", "-ba", str(archive),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"7-Zip can't read {archive.name}: "
+            + _explain_7z_error(err.decode("utf-8", "replace").strip() or out.decode("utf-8", "replace")[-500:])
+        )
+    total = 0
+    for line in out.decode("utf-8", "replace").splitlines():
+        if line.startswith("Size = "):
+            try:
+                total += int(line[7:].strip())
+            except ValueError:
+                pass
+    return total
+
+
+async def extract_archive(
+    seven_zip_path: str,
+    archive: Path,
+    output_dir: Path,
+    cancel_event: asyncio.Event | None = None,
+    pause_event: asyncio.Event | None = None,
+    on_progress: Callable[[int, str], Awaitable[None]] | None = None,
+) -> bool:
+    """Extract `archive` (a single archive or the first volume of a split one) into
+    `output_dir`. Files already there are never overwritten: clashing extracted files
+    get a new name (-aou). Returns True for a clean extract, False if 7-Zip finished
+    with warnings (exit code 1). Raises on errors."""
+    if not seven_zip_path or not Path(seven_zip_path).is_file():
+        raise FileNotFoundError("7-Zip executable not found. Configure 7z.exe in Settings or install 7-Zip.")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [seven_zip_path, "x", str(archive), f"-o{output_dir}", "-aou", "-bsp1", "-y"]
+    rc, err = await run_7z(cmd, cancel_event=cancel_event, pause_event=pause_event, on_progress=on_progress)
+    if rc >= 2:
+        raise RuntimeError(f"7-Zip couldn't extract {archive.name}: {_explain_7z_error(err)}")
+    return rc == 0
+
+
 async def run_7z_split(
     seven_zip_path: str,
     source_path: str,
@@ -225,90 +378,9 @@ async def run_7z_split(
         str(source_path),
     ]
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-
-    last_pct = -1
-    stderr_chunks: list[bytes] = []
-    suspended = False
-
-    async def read_stderr() -> None:
-        assert proc.stderr is not None
-        while True:
-            chunk = await proc.stderr.read(4096)
-            if not chunk:
-                break
-            stderr_chunks.append(chunk)
-
-    stderr_task = asyncio.create_task(read_stderr())
-
-    try:
-        assert proc.stdout is not None
-        buf = b""
-        while True:
-            if cancel_event and cancel_event.is_set():
-                if suspended:
-                    set_process_suspended(proc.pid, False)
-                    suspended = False
-                proc.terminate()
-                await proc.wait()
-                raise asyncio.CancelledError("7z split cancelled by user")
-
-            if pause_event is not None and proc.returncode is None:
-                want_paused = not pause_event.is_set()
-                if want_paused != suspended and set_process_suspended(proc.pid, want_paused):
-                    suspended = want_paused
-                if suspended:
-                    await asyncio.sleep(0.25)
-                    continue
-
-            try:
-                chunk = await asyncio.wait_for(proc.stdout.read(512), timeout=0.4)
-            except asyncio.TimeoutError:
-                if proc.returncode is not None:
-                    break
-                continue
-
-            if not chunk:
-                break
-            buf += chunk
-            # 7z uses \r for in-place progress updates
-            parts_lines = re.split(rb"[\r\n]+", buf)
-            buf = parts_lines[-1]
-            for line_b in parts_lines[:-1]:
-                line = line_b.decode("utf-8", errors="replace").strip()
-                m = _PCT_RE.search(line)
-                if m:
-                    pct = min(100, int(m.group(1)))
-                    if pct != last_pct:
-                        last_pct = pct
-                        if on_progress:
-                            await on_progress(pct, line)
-
-        rc = await proc.wait()
-        await stderr_task
-        if rc != 0:
-            err = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"7z exited with code {rc}: {err or 'unknown error'}")
-    finally:
-        # If we're leaving early (task cancelled by delete/shutdown, or an error),
-        # don't leave 7-Zip running (or frozen) and writing into the staging folder.
-        if suspended and proc.returncode is None:
-            set_process_suspended(proc.pid, False)
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                pass
-        if not stderr_task.done():
-            stderr_task.cancel()
+    rc, err = await run_7z(cmd, cancel_event=cancel_event, pause_event=pause_event, on_progress=on_progress)
+    if rc != 0:
+        raise RuntimeError(f"7z exited with code {rc}: {err or 'unknown error'}")
 
     # Collect produced volume files (.7z.001, .7z.002, ... or single .7z)
     volumes = sorted(

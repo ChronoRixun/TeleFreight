@@ -11,6 +11,7 @@ JobStatus = Literal[
     "running",
     "paused",
     "flood_wait",
+    "extracting",  # download jobs: 7-Zip extracting the downloaded archive
     "completed",
     "failed",
     "cancelled",
@@ -85,6 +86,8 @@ class CreateDownloadRequest(BaseModel):
     workers_per_file: int = Field(default=4, ge=1, le=20)
     parallel_files: int = Field(default=1, ge=1, le=6)
     verify_sha256: bool = True
+    extract: bool = False                 # run 7-Zip on the archive(s) once downloaded
+    delete_after_extract: bool = False    # then delete the volumes, only after a clean extract
 
 
 class TuneJobRequest(BaseModel):

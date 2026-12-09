@@ -23,6 +23,8 @@ TeleFreight can also download files from any chat you can read: channels, groups
 - **Parallel and resumable:** each file is fetched in 1 MiB chunks over several connections and written straight to its place on disk. A stopped download picks up where it left off.
 - **Safe on disk:** files download as `<name>.tfpart` and get their real name only when complete. An existing file is never overwritten; a different file with the same name gets `(2)` added. A finished file with the same name and size is treated as already downloaded.
 - **Checksum check:** if a `.sha256` file is among the selected files (TeleFreight uploads post one), every file it lists is checked after download. A corrupt file is flagged, and Resume downloads it again.
+- **One-click packages:** the **Package** button next to any archive part selects every part of that package in the chat (`Pack.7z.001`…`.077`, `Pack.sha256`, `Pack_manifest.txt`), including parts you haven't scrolled to.
+- **Extract when done (optional):** after download and the checksum check, 7-Zip extracts each archive into the download folder. Missing volumes and password-protected archives are caught before extraction starts, free space is checked against the real extracted size, and existing files are never overwritten (clashing extracted files get a new name). Pause works during extraction too. You can also have the volumes deleted afterwards, but only after a completely clean extract.
 
 ## Telegram limits
 

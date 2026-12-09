@@ -1263,9 +1263,14 @@ input[type="range"] {
   max-height: 340px;
   overflow-y: auto;
 }
+.dl-pkg-btn {
+  padding: 1px 6px;
+  font-size: 10px;
+  justify-self: end;
+}
 .dl-row {
   display: grid;
-  grid-template-columns: 22px 1fr 96px 92px;
+  grid-template-columns: 22px 1fr 96px 92px 70px;
   gap: 8px;
   align-items: center;
   padding: 6px 8px;

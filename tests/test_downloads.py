@@ -281,7 +281,8 @@ def _signed_in_tg(messages: dict[int, object]) -> TelegramManager:
 
 
 async def _run_download_job(tmp_path: Path, files: dict[str, bytes], sums_override: dict[str, str] | None = None,
-                            pre_existing: dict[str, bytes] | None = None, sender_cls=None):
+                            pre_existing: dict[str, bytes] | None = None, sender_cls=None,
+                            extract: bool = False, delete_after_extract: bool = False):
     names = list(files)
     blobs = dict(files)
     sums = {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
@@ -308,8 +309,9 @@ async def _run_download_job(tmp_path: Path, files: dict[str, bytes], sums_overri
         job = await coord.create_download_job(CreateDownloadRequest(
             chat_id="-100123", chat_title="Mods", message_ids=list(messages), dest_dir=str(dest),
             workers_per_file=4, parallel_files=2, verify_sha256=True,
+            extract=extract, delete_after_extract=delete_after_extract,
         ))
-        for _ in range(400):
+        for _ in range(1500):
             cur = await db.get_job(job["id"], include_parts=True)
             if cur["status"] in ("completed", "failed"):
                 break
@@ -434,3 +436,128 @@ def test_download_never_overwrites_a_different_file(tmp_path: Path):
     assert (dest / "Pack (2).7z.001").read_bytes() == files["Pack.7z.001"]
     # The checksum file names the original, so that one can't be matched: not a failure.
     assert job["status"] == "completed", job.get("error_message")
+
+
+# ---------- step 2: packages and extraction ----------
+
+from backend.config import detect_7z_path  # noqa: E402
+from backend.downloader import first_volumes, package_members, package_stem, volumes_of  # noqa: E402
+from backend.splitter import run_7z_split  # noqa: E402
+
+
+def test_package_helpers():
+    names = ["Pack.7z.001", "Pack.7z.002", "Pack.7z.010", "Pack.sha256", "Pack_manifest.txt",
+             "Other.part1.rar", "Other.part2.rar", "Single.zip", "movie.mkv"]
+    assert package_stem("Pack.7z.010") == "Pack"
+    assert package_stem("Pack_manifest.txt") == "Pack"
+    assert package_stem("movie.mkv") is None
+    assert first_volumes(names) == ["Pack.7z.001", "Other.part1.rar", "Single.zip"]
+    assert volumes_of("Pack.7z.001", names) == ["Pack.7z.001", "Pack.7z.002", "Pack.7z.010"]
+    assert volumes_of("Single.zip", names) == ["Single.zip"]
+    files = [{"filename": n} for n in names]
+    assert [f["filename"] for f in package_members(files, "Pack")] == [
+        "Pack.7z.001", "Pack.7z.002", "Pack.7z.010", "Pack.sha256", "Pack_manifest.txt"]
+
+
+@pytest.fixture
+def seven_zip(monkeypatch):
+    path = detect_7z_path()
+    if not path:
+        pytest.skip("7z.exe not installed")
+    monkeypatch.setattr(coord_mod, "load_config", lambda: {"seven_zip_path": path, "max_total_sockets": 16})
+    return path
+
+
+def _make_volumes(tmp_path: Path, seven: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """A folder of random files, split by real 7-Zip into 1 MiB volumes.
+    Returns ({relative path: original bytes}, {volume name: volume bytes})."""
+    src = tmp_path / "src" / "ModPack"
+    (src / "textures").mkdir(parents=True)
+    originals = {
+        "ModPack/readme.txt": b"hello from the pack\n",
+        "ModPack/textures/a.dds": os.urandom(1_500_000),
+        "ModPack/textures/b.dds": os.urandom(900_000),
+    }
+    for rel, data in originals.items():
+        (tmp_path / "src" / rel).write_bytes(data)
+    vols = asyncio.run(run_7z_split(
+        seven_zip_path=seven, source_path=str(src), output_dir=tmp_path / "vols",
+        archive_base_name="Pack", volume_mb=1, compression_level=0,
+    ))
+    assert len(vols) >= 3
+    return originals, {v.name: v.read_bytes() for v in vols}
+
+
+def test_download_extract_and_delete_volumes(tmp_path: Path, seven_zip):
+    originals, volumes = _make_volumes(tmp_path, seven_zip)
+    job, dest, _ = asyncio.run(_run_download_job(
+        tmp_path, volumes, extract=True, delete_after_extract=True))
+    assert job["status"] == "completed", job.get("error_message")
+    for rel, data in originals.items():
+        assert (dest / rel).read_bytes() == data
+    # Volumes are gone after a clean extract; the checksum file stays.
+    assert not list(dest.glob("Pack.7z.*"))
+    assert (dest / "Pack.sha256").exists()
+
+
+def test_extract_keeps_volumes_when_not_asked_to_delete(tmp_path: Path, seven_zip):
+    originals, volumes = _make_volumes(tmp_path, seven_zip)
+    job, dest, _ = asyncio.run(_run_download_job(tmp_path, volumes, extract=True))
+    assert job["status"] == "completed", job.get("error_message")
+    assert (dest / "ModPack/readme.txt").read_bytes() == originals["ModPack/readme.txt"]
+    assert sorted(p.name for p in dest.glob("Pack.7z.*")) == sorted(volumes)
+
+
+def test_extract_reports_missing_volume(tmp_path: Path, seven_zip):
+    _, volumes = _make_volumes(tmp_path, seven_zip)
+    missing = sorted(volumes)[1]  # e.g. Pack.7z.002
+    del volumes[missing]
+    job, dest, _ = asyncio.run(_run_download_job(
+        tmp_path, volumes, extract=True, delete_after_extract=True))
+    assert job["status"] == "failed"
+    assert "missing" in job["error_message"].lower() or "can't read" in job["error_message"].lower(), job["error_message"]
+    # Nothing was deleted when extraction couldn't happen.
+    assert sorted(p.name for p in dest.glob("Pack.7z.*")) == sorted(volumes)
+
+
+def test_extract_never_overwrites_existing_files(tmp_path: Path, seven_zip):
+    originals, volumes = _make_volumes(tmp_path, seven_zip)
+    # A file the user already has (and edited) where the archive wants to write.
+    dest = tmp_path / "dl"
+    pre = dest / "ModPack"
+    pre.mkdir(parents=True)
+    (pre / "readme.txt").write_bytes(b"my edited readme")
+
+    async def _run():
+        from backend.splitter import extract_archive
+        for name, data in volumes.items():
+            (dest / name).write_bytes(data)
+        return await extract_archive(seven_zip, dest / "Pack.7z.001", dest)
+
+    assert asyncio.run(_run()) is True
+    assert (pre / "readme.txt").read_bytes() == b"my edited readme"
+    renamed = [p for p in pre.iterdir() if p.name.startswith("readme") and p.name != "readme.txt"]
+    assert len(renamed) == 1 and renamed[0].read_bytes() == originals["ModPack/readme.txt"]
+
+
+def test_old_database_gets_new_columns(tmp_path: Path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, "
+                "source_path TEXT NOT NULL, target_channel_id TEXT NOT NULL, caption_template TEXT NOT NULL, "
+                "status TEXT NOT NULL DEFAULT 'queued', created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    con.commit()
+    con.close()
+
+    async def _run():
+        db = Database(path)
+        await db.connect()
+        cur = await db.conn.execute("PRAGMA table_info(jobs)")
+        cols = {r[1] for r in await cur.fetchall()}
+        await db.close()
+        return cols
+
+    cols = asyncio.run(_run())
+    assert {"extract", "delete_after_extract"} <= cols

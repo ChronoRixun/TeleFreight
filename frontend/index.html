@@ -357,6 +357,14 @@
             <input id="dlVerify" type="checkbox" checked />
             <span>Check files against a <code>.sha256</code> file if one is selected</span>
           </label>
+          <label class="checkbox-row mt-xs">
+            <input id="dlExtract" type="checkbox" />
+            <span>Extract with 7-Zip when done (into the same folder; existing files are never overwritten)</span>
+          </label>
+          <label class="checkbox-row mt-xs">
+            <input id="dlDeleteAfter" type="checkbox" disabled />
+            <span>Then delete the archive volumes, only if extraction finished without errors or warnings</span>
+          </label>
         </div>
 
         <div id="dlError" class="alert alert--error hidden"></div>

@@ -47,6 +47,59 @@ _RESERVED_NAMES = {
 }
 
 
+# Names of the files that make up a package: split/multi-volume archive parts, a
+# single archive, and the checksum/manifest files TeleFreight posts with them.
+_PACKAGE_SUFFIX = re.compile(
+    r"(?:"
+    r"\.(?:7z|zip|rar)\.\d{2,4}"      # Pack.7z.001, Pack.zip.002
+    r"|\.part\d+\.rar"                 # Pack.part01.rar
+    r"|\.(?:7z|zip|rar)"               # Pack.7z (single volume)
+    r"|\.sha256(?:sum)?"               # Pack.sha256
+    r"|_manifest\.txt"                 # Pack_manifest.txt
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def package_stem(filename: str) -> str | None:
+    """'Pack.7z.001' -> 'Pack'. None if the name isn't an archive part or package file."""
+    stem, n = _PACKAGE_SUFFIX.subn("", filename or "")
+    return stem if n and stem else None
+
+
+def package_members(files: list[dict[str, Any]], stem: str) -> list[dict[str, Any]]:
+    """The files (dicts with a 'filename') that belong to the package `stem`."""
+    return [f for f in files if package_stem(f["filename"]) == stem]
+
+
+_FIRST_VOLUME = re.compile(
+    r"(?:\.(?:7z|zip|rar)\.0*1|\.part0*1\.rar|\.(?:7z|zip|rar))$", re.IGNORECASE
+)
+_LATER_VOLUME = re.compile(r"(?:\.(?:7z|zip|rar)\.\d+|\.part\d+\.rar)$", re.IGNORECASE)
+
+
+def first_volumes(filenames: list[str]) -> list[str]:
+    """The files to hand to 7-Zip to extract: the first volume of each split archive
+    ('.7z.001', '.part1.rar') and any single archive ('.7z', '.zip', '.rar')."""
+    out = []
+    for name in filenames:
+        if not _FIRST_VOLUME.search(name):
+            continue
+        # A plain '.rar' that's really volume 1 of '.partN.rar' is matched above;
+        # skip later volumes that happen to end in .rar ('Pack.part2.rar').
+        if name.lower().endswith(".rar") and re.search(r"\.part\d+\.rar$", name, re.IGNORECASE) \
+                and not re.search(r"\.part0*1\.rar$", name, re.IGNORECASE):
+            continue
+        out.append(name)
+    return out
+
+
+def volumes_of(first: str, filenames: list[str]) -> list[str]:
+    """All volume files of the archive whose first volume is `first`."""
+    stem = package_stem(first)
+    return [n for n in filenames if package_stem(n) == stem and (_LATER_VOLUME.search(n) or n == first)]
+
+
 def download_chunks(size: int) -> int:
     return max(1, -(-size // DOWNLOAD_CHUNK))
 

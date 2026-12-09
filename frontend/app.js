@@ -299,6 +299,7 @@
       case "completed": return "badge--teal";
       case "running":
       case "splitting":
+      case "extracting":
       case "hashing": return "badge--amber";
       case "flood_wait":
       case "failed": return "badge--crimson";
@@ -465,7 +466,7 @@
     if (state.renderedJobKey === structuralKey && $("activeSubLine") && $("conveyorGrid")) {
       $("activeSubLine").innerHTML = subLineHtml(job, totalPct, parts.length);
       $("conveyorGrid").innerHTML = buildTilesHtml(parts, nextCommit);
-      if (job.status === "splitting" && $("splitPctLabel") && $("splitPctBar")) {
+      if ((job.status === "splitting" || job.status === "extracting") && $("splitPctLabel") && $("splitPctBar")) {
         const pct = telemetry?.split_pct || 0;
         $("splitPctLabel").textContent = `${pct}%`;
         $("splitPctBar").style.width = `${pct}%`;
@@ -474,16 +475,20 @@
     }
 
     state.renderedJobKey = structuralKey;
-    const isRunning = ["running", "splitting", "hashing", "flood_wait", "queued"].includes(job.status);
+    const isRunning = ["running", "splitting", "hashing", "extracting", "flood_wait", "queued"].includes(job.status);
     const canResume = ["paused", "failed"].includes(job.status);
     const isTerminal = ["completed", "cancelled"].includes(job.status);
 
+    const bannerTitle =
+      job.status === "extracting"
+        ? `7-ZIP EXTRACTING INTO ${escHtml(job.source_path)}`
+        : `7-ZIP VOLUME SPLITTING (-mx=${job.compression_level}, ${job.split_volume_mb} MiB)`;
     const splitBanner =
-      job.status === "splitting"
+      job.status === "splitting" || job.status === "extracting"
         ? `
         <div class="split-banner">
           <div class="split-banner-head">
-            <span>7-ZIP VOLUME SPLITTING (-mx=${job.compression_level}, ${job.split_volume_mb} MiB)</span>
+            <span>${bannerTitle}</span>
             <span id="splitPctLabel">${telemetry?.split_pct || 0}%</span>
           </div>
           <div class="progress-rail"><div id="splitPctBar" class="progress-fill" style="width:${telemetry?.split_pct || 0}%"></div></div>
@@ -505,6 +510,7 @@
           <span>Concurrency: <strong style="color:var(--ink-primary)">${job.parallel_files} &times; ${job.workers_per_file} sockets</strong></span>
           ${elapsedSec !== null ? `<span>Duration: <strong style="color:var(--ink-primary)">${fmtEta(elapsedSec)}</strong></span>` : ""}
           <span>Checksums: <strong style="color:var(--ink-primary)">${job.compute_sha256 ? (isDownload(job) ? "Verify .sha256" : "SHA-256") : "Off"}</strong></span>
+          ${isDownload(job) ? `<span>Extract: <strong style="color:var(--ink-primary)">${job.extract ? (job.delete_after_extract ? "Yes, then delete volumes" : "Yes") : "Off"}</strong></span>` : ""}
         </div>
         <span class="mono-dim">${escHtml(job.source_path)}</span>
       </div>`
@@ -802,6 +808,37 @@
   /* ---------- Download Drawer ---------- */
   const CHAT_TAGS = { channel: "[Channel]", supergroup: "[Group]", group: "[Group]", dm: "[DM]", bot: "[Bot]", saved: "" };
 
+  // Same rule as backend/downloader.py package_stem(): 'Pack.7z.001' -> 'Pack'.
+  const PKG_SUFFIX = /(?:\.(?:7z|zip|rar)\.\d{2,4}|\.part\d+\.rar|\.(?:7z|zip|rar)|\.sha256(?:sum)?|_manifest\.txt)$/i;
+  function packageStem(name) {
+    const stem = String(name || "").replace(PKG_SUFFIX, "");
+    return stem && stem !== name ? stem : null;
+  }
+
+  async function selectPackage(file) {
+    showDlError("");
+    const params = new URLSearchParams({ chat_id: state.dl.chatId, filename: file.filename });
+    try {
+      const res = await api("GET", `/api/download/package?${params}`);
+      const found = res.files || [];
+      if (!found.length) {
+        showDlError(`Couldn't find other parts of ${packageStem(file.filename)} in this chat.`);
+        return;
+      }
+      // Add any parts not loaded yet (they may be further back than the loaded page).
+      const known = new Set(state.dl.files.map((f) => f.message_id));
+      for (const f of found) {
+        if (!known.has(f.message_id)) state.dl.files.push(f);
+        state.dl.selected.set(f.message_id, f);
+      }
+      state.dl.files.sort((a, b) => b.message_id - a.message_id);
+      if (!$("dlName").value.trim()) $("dlName").value = packageStem(file.filename);
+      renderDlFiles();
+    } catch (err) {
+      showDlError(err.message);
+    }
+  }
+
   function dlChatId() {
     return $("dlChatManual").value.trim() || $("dlChatSelect").value || "me";
   }
@@ -896,18 +933,31 @@
           const sel = state.dl.selected.has(f.message_id);
           const date = f.date ? new Date(f.date * 1000).toLocaleDateString() : "";
           const caption = f.caption ? `<span class="dl-caption">${escHtml(f.caption.split("\n")[0])}</span>` : "";
+          const pkgBtn = packageStem(f.filename)
+            ? `<button type="button" class="btn btn--ghost btn--xs dl-pkg-btn" data-pkg="${f.message_id}" title="Select every part of ${escHtml(packageStem(f.filename))}">Package</button>`
+            : `<span></span>`;
           return `
             <label class="dl-row ${sel ? "dl-row--selected" : ""}" title="${escHtml(f.filename)}">
               <input type="checkbox" data-mid="${f.message_id}" ${sel ? "checked" : ""} />
               <span class="dl-name">${escHtml(f.filename)}</span>
               <span>${fmtBytes(f.size_bytes)}</span>
               <span class="mono-dim">${escHtml(date)}</span>
+              ${pkgBtn}
               ${caption}
             </label>`;
         })
         .join("");
       list.querySelectorAll("input[data-mid]").forEach((cb) => {
         cb.onchange = () => toggleDlFile(Number(cb.dataset.mid), cb.checked);
+      });
+      list.querySelectorAll("button[data-pkg]").forEach((btn) => {
+        btn.onclick = (e) => {
+          // Inside the row's <label>: don't let the click also toggle the checkbox.
+          e.preventDefault();
+          e.stopPropagation();
+          const f = state.dl.files.find((x) => x.message_id === Number(btn.dataset.pkg));
+          if (f) selectPackage(f);
+        };
       });
     }
     $("btnDlMore").classList.toggle("hidden", !state.dl.nextOffsetId);
@@ -951,6 +1001,8 @@
       workers_per_file: Number($("dlWorkersPerFile").value),
       parallel_files: Number($("dlParallelFiles").value),
       verify_sha256: $("dlVerify").checked,
+      extract: $("dlExtract").checked,
+      delete_after_extract: $("dlExtract").checked && $("dlDeleteAfter").checked,
     };
     $("btnSubmitDownload").disabled = true;
     try {
@@ -1089,6 +1141,10 @@
     $("dlParallelFiles").oninput = updateDlTuning;
     $("dlWorkersPerFile").oninput = updateDlTuning;
     $("btnSubmitDownload").onclick = submitDownload;
+    $("dlExtract").onchange = () => {
+      $("dlDeleteAfter").disabled = !$("dlExtract").checked;
+      if (!$("dlExtract").checked) $("dlDeleteAfter").checked = false;
+    };
     $("accountPill").onclick = openSettings;
 
     document.querySelectorAll("[data-close]").forEach((btn) => {

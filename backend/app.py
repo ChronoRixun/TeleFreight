@@ -163,6 +163,18 @@ async def download_files(
         raise HTTPException(status_code=400, detail=f"Couldn't list files in {chat_id}: {exc}")
 
 
+@app.get("/api/download/package")
+async def download_package(chat_id: str, filename: str) -> dict[str, Any]:
+    """All files in the chat that belong to the same package as `filename`."""
+    if not tg.client or not tg.status()["authorized"]:
+        raise HTTPException(status_code=400, detail="Sign in to Telegram first.")
+    try:
+        files = await tg.find_package(chat_id, filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Couldn't look up the package: {exc}")
+    return {"files": files, "count": len(files), "total_bytes": sum(f["size_bytes"] for f in files)}
+
+
 @app.post("/api/downloads")
 async def create_download(req: CreateDownloadRequest) -> dict[str, Any]:
     try:
