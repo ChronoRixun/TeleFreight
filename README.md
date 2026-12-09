@@ -39,6 +39,8 @@ The defaults are the best setup found in testing: **2 files at once × 8 workers
 
 On a Premium account with a gigabit line, that held around 300 Mbit/s and peaked at about 450 Mbit/s. Raising it to 24 connections made uploads *slower*, not faster: past a point, Telegram limits each account, and extra connections spend their time waiting on throttles. If you experiment, change one setting at a time, and go back to the defaults if speed drops or FloodWait lines appear in the event log.
 
+**Downloads are much stricter.** In testing, once an account downloaded with more than about 4 connections in total (across all files), Telegram stopped answering for 30 seconds or more, with no error. 1 file × 4 connections brought a 504 MB file down in 17 seconds with no stall; 1 × 8 took 73 seconds because of repeated stalls. So downloads default to 1 file × 4. If a download does stall, TeleFreight drops to one file at a time, then halves the connections per file, and retries.
+
 **Compression:** for game files and mod packs, use compression level 0. They're mostly already compressed, so higher levels make the 7-Zip step much slower for little size gain.
 
 ## Requirements

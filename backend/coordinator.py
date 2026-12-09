@@ -72,6 +72,10 @@ STEP_UP_QUIET_S = 600.0
 # Log a notice when connections are busy but no data has moved for this long.
 STALL_NOTICE_S = 20.0
 
+# All sockets stuck in one download stall time out within moments of each other;
+# treat timeouts this close together as one stall (one step-down).
+STALL_STEP_WINDOW_S = 20.0
+
 
 class SpeedMeter:
     """Sliding-window throughput calculator (bytes/sec) with ring-buffer history."""
@@ -1142,6 +1146,36 @@ class UploadCoordinator:
         async def handle_flood(seconds: int, is_premium_wait: bool) -> None:
             await self._handle_flood(job_id, rt, seconds, is_premium_wait, "downloads")
 
+        last_stall_step = 0.0
+
+        async def handle_stall() -> None:
+            """Telegram silently stops answering when an account downloads faster than it
+            allows (in testing: more than ~4 connections in total, across all files).
+            All the stuck sockets time out together, so step down once per stall:
+            first to one file at a time, then halve the sockets per file."""
+            nonlocal last_stall_step
+            now = time.time()
+            if now - last_stall_step < STALL_STEP_WINDOW_S:
+                return
+            last_stall_step = now
+            if rt.parallel_files > 1:
+                rt.parallel_files = 1
+                await self.db.update_job(job_id, parallel_files=1)
+                change = "1 file at a time"
+            elif rt.workers_per_file > 2:
+                rt.workers_per_file = max(2, rt.workers_per_file // 2)
+                await self.db.update_job(job_id, workers_per_file=rt.workers_per_file)
+                change = f"{rt.workers_per_file} connections per file"
+            else:
+                return
+            # Don't let the 10-minute step-up climb back into the same stall.
+            rt.target_workers = rt.workers_per_file
+            await self.emit_event(
+                "warn",
+                f"Telegram stopped answering at this download speed; dropped to {change}.",
+                job_id=job_id,
+            )
+
         async def download_one(part: dict[str, Any]) -> None:
             raw = await self.db.get_part_raw(part["id"])
             assert raw is not None
@@ -1211,6 +1245,7 @@ class UploadCoordinator:
                     flood_gate=self.flood_gate,
                     on_chunk_downloaded=on_chunk,
                     on_flood_wait=handle_flood,
+                    on_stall=handle_stall,
                 )
             finally:
                 rt.part_speeds.pop(part["part_index"], None)

@@ -281,7 +281,7 @@ def _signed_in_tg(messages: dict[int, object]) -> TelegramManager:
 
 
 async def _run_download_job(tmp_path: Path, files: dict[str, bytes], sums_override: dict[str, str] | None = None,
-                            pre_existing: dict[str, bytes] | None = None):
+                            pre_existing: dict[str, bytes] | None = None, sender_cls=None):
     names = list(files)
     blobs = dict(files)
     sums = {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
@@ -302,7 +302,7 @@ async def _run_download_job(tmp_path: Path, files: dict[str, bytes], sums_overri
     db = Database(tmp_path / "t.db")
     await db.connect()
     coord = UploadCoordinator(db, _signed_in_tg(messages))
-    sender = FakeGetFileSender(served)
+    sender = (sender_cls or FakeGetFileSender)(served)
     coord._get_download_pool = lambda dc: FakePool(sender)  # type: ignore[method-assign]
     try:
         job = await coord.create_download_job(CreateDownloadRequest(
@@ -358,6 +358,71 @@ def test_download_job_skips_files_already_on_disk(tmp_path: Path):
     first_doc_id = 901  # Pack.7z.001
     assert all(doc != first_doc_id for doc, _ in sender.requested)
     assert (dest / "Pack.7z.002").read_bytes() == files["Pack.7z.002"]
+
+
+def test_lowering_workers_retires_sockets_mid_file(tmp_path: Path):
+    class CountingSender(FakeGetFileSender):
+        def __init__(self, files):
+            super().__init__(files)
+            self.in_flight = 0
+            self.concurrency_after_lowering: list[int] = []
+            self.lowered = False
+
+        async def send(self, req):
+            self.in_flight += 1
+            if self.lowered:
+                self.concurrency_after_lowering.append(self.in_flight)
+            try:
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                return await super().send(req)
+            finally:
+                self.in_flight -= 1
+
+    async def _run():
+        data = os.urandom(40 * DOWNLOAD_CHUNK)
+        sender = CountingSender({5: data})
+        workers = {"n": 8}
+        done = 0
+
+        async def on_chunk(i, n):
+            nonlocal done
+            done += 1
+            if done == 4:  # lower the count partway through the file
+                workers["n"] = 2
+                sender.lowered = True
+
+        async def noop(*a):
+            pass
+
+        pause, cancel = _events()
+        out = tmp_path / ("f.bin" + PART_SUFFIX)
+        await download_file_parallel(
+            pool=FakePool(sender), part_path=out, size=len(data),
+            get_location=lambda: SimpleNamespace(id=5, file_reference=b"r"), refresh_location=noop,
+            completed_bitset=bitset_create(40), total_chunks=40, workers_getter=lambda: workers["n"],
+            pause_event=pause, cancel_event=cancel, flood_gate=SharedFloodGate(),
+            on_chunk_downloaded=on_chunk, on_flood_wait=noop,
+        )
+        assert out.read_bytes() == data
+        seen = sender.concurrency_after_lowering
+        # Sockets already mid-request finish their chunk; after that only 2 stay.
+        assert len(seen) > 20
+        assert max(seen[-20:]) <= 2, seen
+
+    asyncio.run(_run())
+
+
+def test_stall_steps_download_down(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("backend.downloader.DOWNLOAD_CHUNK_TIMEOUT_S", 0.2)
+    files = {"Pack.7z.001": os.urandom(3 * DOWNLOAD_CHUNK), "Pack.7z.002": os.urandom(DOWNLOAD_CHUNK)}
+    job, dest, _ = asyncio.run(_run_download_job(tmp_path, files, sender_cls=HangOnceSender))
+    assert job["status"] == "completed", job.get("error_message")
+    # Requested 2 files x 4; one stall should drop it to one file at a time first.
+    assert job["parallel_files"] == 1
+    assert job["workers_per_file"] == 4
+    for n, d in files.items():
+        assert (dest / n).read_bytes() == d
 
 
 def test_download_never_overwrites_a_different_file(tmp_path: Path):

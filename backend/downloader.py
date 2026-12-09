@@ -137,12 +137,18 @@ async def download_file_parallel(
     flood_gate: SharedFloodGate,
     on_chunk_downloaded: Callable[[int, int], Awaitable[None]],
     on_flood_wait: Callable[[int, bool], Awaitable[None]],
+    on_stall: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Download the missing chunks of one file into `part_path` using N sockets.
 
     `get_location()` returns the current InputDocumentFileLocation. Its file_reference
     expires after a while; on FILE_REFERENCE_EXPIRED, `refresh_location()` is awaited
     (it should re-read the message) and the chunk is retried.
+
+    `workers_getter()` is re-read before every chunk: lowering it mid-file retires the
+    extra sockets once their current chunk is done. `on_stall()` is awaited when a
+    request gets no reply in time, so the caller can lower the worker count. (Telegram
+    stops answering, with no error, when an account downloads faster than it allows.)
     """
     await asyncio.to_thread(_prepare_file, part_path, size)
 
@@ -165,10 +171,12 @@ async def download_file_parallel(
             if get_location().file_reference == stale_ref:
                 await refresh_location()
 
-    async def worker_loop() -> None:
+    async def worker_loop(worker_idx: int) -> None:
         while not fatal_event.is_set():
             if cancel_event.is_set():
                 return
+            if worker_idx >= max(1, workers_getter()):
+                return  # worker count was lowered: retire this socket (worker 0 always stays)
             await pause_event.wait()
             await flood_gate.wait_if_needed(cancel_event)
 
@@ -240,6 +248,8 @@ async def download_file_parallel(
                         "no reply in %.0fs" % DOWNLOAD_CHUNK_TIMEOUT_S
                         if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else repr(exc),
                     )
+                    if on_stall is not None and isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                        await on_stall()
                     await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
                 except TRANSIENT_RPC_ERRORS as exc:
                     attempt += 1
@@ -263,7 +273,7 @@ async def download_file_parallel(
                 )
                 fatal_event.set()
 
-    tasks = [asyncio.create_task(worker_loop()) for _ in range(worker_count)]
+    tasks = [asyncio.create_task(worker_loop(i)) for i in range(worker_count)]
     try:
         await asyncio.gather(*tasks)
     finally:

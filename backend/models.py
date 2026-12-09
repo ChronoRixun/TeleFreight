@@ -80,8 +80,10 @@ class CreateDownloadRequest(BaseModel):
     message_ids: list[int] = Field(..., min_length=1, max_length=1000)
     dest_dir: str = Field(..., min_length=1)
     name: str = Field(default="", max_length=200)
-    workers_per_file: int = Field(default=8, ge=1, le=20)
-    parallel_files: int = Field(default=2, ge=1, le=6)
+    # Telegram stalls downloads above ~4 connections per account (tested 2026-12-09),
+    # so the defaults are much lower than for uploads.
+    workers_per_file: int = Field(default=4, ge=1, le=20)
+    parallel_files: int = Field(default=1, ge=1, le=6)
     verify_sha256: bool = True
 
 
