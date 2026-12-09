@@ -164,6 +164,73 @@ def test_download_resumes_only_missing_chunks(tmp_path: Path):
     asyncio.run(_run())
 
 
+class HangOnceSender(FakeGetFileSender):
+    """The first request never gets an answer, like a socket Telegram stopped replying on."""
+
+    def __init__(self, files):
+        super().__init__(files)
+        self.hung = False
+
+    async def send(self, req):
+        if not self.hung:
+            self.hung = True
+            await asyncio.Event().wait()  # never set
+        return await super().send(req)
+
+
+def test_unanswered_chunk_is_retried(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("backend.downloader.DOWNLOAD_CHUNK_TIMEOUT_S", 0.2)
+
+    async def _run():
+        data = os.urandom(2 * DOWNLOAD_CHUNK + 7)
+        sender = HangOnceSender({3: data})
+
+        async def noop(*a):
+            pass
+
+        pause, cancel = _events()
+        out = tmp_path / ("f.bin" + PART_SUFFIX)
+        await asyncio.wait_for(download_file_parallel(
+            pool=FakePool(sender), part_path=out, size=len(data),
+            get_location=lambda: SimpleNamespace(id=3, file_reference=b"r"), refresh_location=noop,
+            completed_bitset=bitset_create(3), total_chunks=3, workers_getter=lambda: 2,
+            pause_event=pause, cancel_event=cancel, flood_gate=SharedFloodGate(),
+            on_chunk_downloaded=noop, on_flood_wait=noop,
+        ), timeout=10)
+        assert sender.hung
+        assert out.read_bytes() == data
+
+    asyncio.run(_run())
+
+
+def test_stall_notice_reports_and_clears(tmp_path: Path, monkeypatch):
+    from backend.coordinator import JobRuntime
+
+    monkeypatch.setattr(coord_mod, "STALL_NOTICE_S", 0.0)
+
+    async def _run():
+        db = Database(tmp_path / "s.db")
+        await db.connect()
+        coord = UploadCoordinator(db, TelegramManager())
+        rt = JobRuntime("j1", 8, 2, 3.0)
+        rt.phase = "running"
+        coord._runtimes["j1"] = rt
+        coord._active_job_id = "j1"
+        try:
+            await coord._check_stall(8)  # stall starts
+            await coord._check_stall(8)  # reported
+            coord.global_meter.record(5 * 1024 * 1024)
+            await coord._check_stall(8)  # data moving again
+            msgs = [e["message"] for e in await db.list_events(job_id="j1")]
+        finally:
+            await db.close()
+        assert any("No data from Telegram" in m for m in msgs)
+        assert any("flowing again" in m for m in msgs)
+        assert sum("No data from Telegram" in m for m in msgs) == 1
+
+    asyncio.run(_run())
+
+
 # ---------- filename safety and helpers ----------
 
 def test_safe_filename_blocks_paths_and_bad_names():

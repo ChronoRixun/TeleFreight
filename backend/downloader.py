@@ -8,6 +8,7 @@ written straight to its offset in a `<name>.tfpart` file. A bitset of finished c
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import random
 import re
@@ -20,7 +21,6 @@ from telethon.tl.types import InputDocumentFileLocation
 
 from .db import bitset_missing, bitset_set
 from .mtproto_pool import (
-    CHUNK_SEND_TIMEOUT_S,
     TRANSIENT_RPC_ERRORS,
     MTProtoUploadPool,
     SharedFloodGate,
@@ -31,6 +31,13 @@ from .mtproto_pool import (
 # limit, and no request crossing a 1 MiB boundary).
 DOWNLOAD_CHUNK = 1024 * 1024
 PART_SUFFIX = ".tfpart"
+
+# A 1 MiB chunk normally arrives in well under a few seconds. If a request has had
+# no answer for this long, drop that socket and ask again on a fresh one, rather
+# than waiting out the generic 2-minute timeout used for uploads.
+DOWNLOAD_CHUNK_TIMEOUT_S = 30.0
+
+log = logging.getLogger("telefreight.download")
 
 _INVALID_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_NAMES = {
@@ -195,13 +202,14 @@ async def download_file_parallel(
                 sender = await pool.acquire()
                 broken = False
                 try:
-                    result = await asyncio.wait_for(sender.send(req), timeout=CHUNK_SEND_TIMEOUT_S)
+                    result = await asyncio.wait_for(sender.send(req), timeout=DOWNLOAD_CHUNK_TIMEOUT_S)
                     chunk = getattr(result, "bytes", None)
                     if chunk is None:
                         raise RuntimeError(f"Unexpected reply to getFile: {type(result).__name__}")
                     if len(chunk) != expected:
                         # Short read: treat like a transient error and ask again.
                         attempt += 1
+                        log.warning("%s: chunk %d returned %d bytes, expected %d", part_path.name, chunk_idx, len(chunk), expected)
                         await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
                         continue
                     data = chunk
@@ -213,6 +221,7 @@ async def download_file_parallel(
                     await on_flood_wait(exc.seconds, False)
                     await flood_gate.wait_if_needed(cancel_event)
                 except errors.FileReferenceExpiredError:
+                    log.info("%s: file reference expired; refreshing", part_path.name)
                     ref_refreshes += 1
                     if ref_refreshes > 3:
                         errors_caught.append(RuntimeError(
@@ -222,12 +231,19 @@ async def download_file_parallel(
                         break
                     await refresh_once(location.file_reference)
                 except (ConnectionError, TimeoutError, OSError, asyncio.TimeoutError,
-                        errors.InvalidBufferError, errors.SecurityError):
+                        errors.InvalidBufferError, errors.SecurityError) as exc:
                     broken = True
                     attempt += 1
+                    log.warning(
+                        "%s: chunk %d attempt %d: %s; reconnecting this socket",
+                        part_path.name, chunk_idx, attempt,
+                        "no reply in %.0fs" % DOWNLOAD_CHUNK_TIMEOUT_S
+                        if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else repr(exc),
+                    )
                     await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
-                except TRANSIENT_RPC_ERRORS:
+                except TRANSIENT_RPC_ERRORS as exc:
                     attempt += 1
+                    log.warning("%s: chunk %d attempt %d: server error %r", part_path.name, chunk_idx, attempt, exc)
                     await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
                 except Exception as exc:
                     broken = isinstance(exc, (ConnectionError, OSError))

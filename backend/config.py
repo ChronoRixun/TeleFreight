@@ -25,6 +25,27 @@ FREE_MAX_BYTES = 4000 * CHUNK_SIZE      # 2,097,152,000 bytes
 PREMIUM_MAX_BYTES = 8000 * CHUNK_SIZE   # 4,194,304,000 bytes
 
 
+LOG_PATH = DATA_DIR / "telefreight.log"
+
+
+def setup_logging() -> None:
+    """Write TeleFreight's own notes (timeouts, retries, stalls) and Telethon's
+    warnings to data/telefreight.log, kept to 3 files of 5 MB."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    root = logging.getLogger("telefreight")
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return  # already set up (e.g. on reload)
+    handler = RotatingFileHandler(LOG_PATH, maxBytes=5 * 1024 * 1024, backupCount=2, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    tl = logging.getLogger("telethon")
+    tl.setLevel(logging.WARNING)
+    tl.addHandler(handler)
+
+
 def detect_7z_path() -> str | None:
     """Locate 7z.exe on Windows or 7z on POSIX."""
     for candidate in (

@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import BASE_DIR, load_config, save_config
+from .config import BASE_DIR, load_config, save_config, setup_logging
 from .coordinator import UploadCoordinator
 from .db import Database
 from .models import (
@@ -35,6 +35,7 @@ coordinator = UploadCoordinator(db, tg)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    setup_logging()
     await db.connect()
     await tg.startup()
     await coordinator.start()

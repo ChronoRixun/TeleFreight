@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import random
 import time
 from pathlib import Path
@@ -23,6 +24,8 @@ TRANSIENT_RPC_ERRORS: tuple[type[BaseException], ...] = (errors.ServerError, err
 # A single 512 KiB chunk that hasn't been acknowledged in this long is treated as a
 # stalled socket: the socket is dropped and the chunk retried on another.
 CHUNK_SEND_TIMEOUT_S = 120.0
+
+log = logging.getLogger("telefreight.upload")
 
 
 class SharedFloodGate:
@@ -310,14 +313,18 @@ async def upload_file_parallel(
                         await on_flood_wait(exc.seconds, False)
                         await flood_gate.wait_if_needed(cancel_event)
                     except (ConnectionError, TimeoutError, OSError, asyncio.TimeoutError,
-                            errors.InvalidBufferError, errors.SecurityError):
+                            errors.InvalidBufferError, errors.SecurityError) as exc:
                         # Socket-level trouble or a stalled request: drop this socket.
                         broken = True
                         attempt += 1
+                        log.warning("%s: chunk %d attempt %d: %r; reconnecting this socket",
+                                    file_path.name, chunk_idx, attempt, exc)
                         await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
-                    except TRANSIENT_RPC_ERRORS:
+                    except TRANSIENT_RPC_ERRORS as exc:
                         # Telegram-side hiccup (internal error, timeout): the socket is fine.
                         attempt += 1
+                        log.warning("%s: chunk %d attempt %d: server error %r",
+                                    file_path.name, chunk_idx, attempt, exc)
                         await asyncio.sleep(min(2.0 * attempt, 10.0) + random.uniform(0.1, 0.5))
                     except Exception as exc:
                         broken = True

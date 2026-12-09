@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import math
 import os
 import random
@@ -67,6 +68,9 @@ STALE_UPLOAD_ERRORS: tuple[type[BaseException], ...] = (
 
 # After an auto step-down, wait this long without a FloodWait before adding a worker back.
 STEP_UP_QUIET_S = 600.0
+
+# Log a notice when connections are busy but no data has moved for this long.
+STALL_NOTICE_S = 20.0
 
 
 class SpeedMeter:
@@ -147,6 +151,9 @@ class UploadCoordinator:
         self._runtimes: dict[str, JobRuntime] = {}
         self._job_tasks: set[asyncio.Task[None]] = set()
         self._stopping = False
+        # Stall watch: when connections are busy but no data has moved.
+        self._stall_since: float | None = None
+        self._stall_reported = False
         self._active_job_id: str | None = None
         self._ws_clients: set[Any] = set()
         self._telemetry_task: asyncio.Task[None] | None = None
@@ -1554,12 +1561,45 @@ class UploadCoordinator:
         snap = await self.build_snapshot()
         await self.broadcast(snap)
 
+    async def _check_stall(self, active_sockets: int) -> None:
+        """Say so in the event log when connections are waiting on Telegram but no data
+        has moved for a while, and again when it picks back up."""
+        job_id = self._active_job_id
+        rt = self._runtimes.get(job_id) if job_id else None
+        transferring = (
+            rt is not None
+            and rt.phase == "running"
+            and rt.pause_event.is_set()
+            and not self.flood_gate.is_active
+            and active_sockets > 0
+        )
+        now = time.time()
+        if transferring and self.global_meter.current_bps() < 1:
+            if self._stall_since is None:
+                self._stall_since = now
+            elif not self._stall_reported and now - self._stall_since >= STALL_NOTICE_S:
+                self._stall_reported = True
+                msg = (
+                    f"No data from Telegram for {STALL_NOTICE_S:.0f}s with {active_sockets} connection(s) waiting. "
+                    "Waiting; a connection with no reply is dropped and retried automatically."
+                )
+                logging.getLogger("telefreight").warning(msg)
+                await self.emit_event("warn", msg, job_id=job_id)
+            return
+        if self._stall_reported and self._stall_since is not None:
+            msg = f"Data flowing again after a {now - self._stall_since:.0f}s stall."
+            logging.getLogger("telefreight").warning(msg)
+            await self.emit_event("info", msg, job_id=job_id)
+        self._stall_since = None
+        self._stall_reported = False
+
     async def _telemetry_loop(self) -> None:
         while True:
             try:
                 await asyncio.sleep(0.5)
                 active_sockets, _ = self._current_socket_counts()
                 self.global_meter.sample_history(active_sockets, self.flood_gate.remaining_seconds)
+                await self._check_stall(active_sockets)
                 if self._ws_clients:
                     await self._push_snapshot()
             except asyncio.CancelledError:
