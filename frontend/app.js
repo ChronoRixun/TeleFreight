@@ -10,9 +10,21 @@
     channels: [],
     fsPath: "",
     fsParent: null,
+    // Which input the folder browser fills, and whether files can be picked too.
+    fsTarget: { inputId: "jobSourcePath", dirsOnly: false },
     ws: null,
     events: [],
+    dl: {
+      chatId: null,
+      files: [],
+      selected: new Map(), // message_id -> file
+      nextOffsetId: null,
+    },
   };
+
+  const isDownload = (job) => job && job.mode === "download";
+  // Download parts use their own states; reuse the upload colours for them.
+  const PART_CSS = { downloading: "uploading", saved: "posted" };
 
   const $ = (id) => document.getElementById(id);
 
@@ -181,7 +193,9 @@
     $("kpiEta").textContent = fmtEta(t.eta_seconds);
 
     const aj = snap.active_job;
-    if (aj && aj.parts && aj.parts.length > 0) {
+    if (aj && aj.parts && aj.parts.length > 0 && isDownload(aj)) {
+      $("kpiNextCommit").textContent = `${aj.parts_posted || 0}/${aj.parts.length} saved`;
+    } else if (aj && aj.parts && aj.parts.length > 0) {
       if (aj.status === "completed") {
         $("kpiNextCommit").textContent = `${aj.parts.length}/${aj.parts.length}`;
       } else {
@@ -320,15 +334,17 @@
             : "progress-fill";
         const selected = j.id === state.selectedJobId ? "selected" : "";
         const dryTag = j.dry_run ? `<span class="badge badge--amber">DRY</span> ` : "";
+        const dlTag = isDownload(j) ? `<span class="badge badge--teal">&darr; DL</span> ` : "";
+        const chatLabel = escHtml(j.target_channel_title || j.target_channel_id);
         return `
           <div class="job-card ${selected}" data-job-id="${escHtml(j.id)}">
             <div class="job-card-top">
-              <div class="job-card-name">${dryTag}${escHtml(j.name)}</div>
+              <div class="job-card-name">${dlTag}${dryTag}${escHtml(j.name)}</div>
               <span class="badge ${statusBadgeClass(j.status)}">${escHtml(j.status.toUpperCase())}</span>
             </div>
             <div class="job-card-meta">
-              <span>${escHtml(j.target_channel_title || j.target_channel_id)}</span>
-              <span>${j.parts_posted || 0}/${j.parts_total || 0} posted</span>
+              <span>${isDownload(j) ? `From ${chatLabel}` : chatLabel}</span>
+              <span>${j.parts_posted || 0}/${j.parts_total || 0} ${isDownload(j) ? "saved" : "posted"}</span>
             </div>
             <div class="job-card-meta">
               <span>${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)}</span>
@@ -362,9 +378,15 @@
       .map((p) => {
         const pct = p.size_bytes > 0 ? Math.min(100, Math.round((p.uploaded_bytes / p.size_bytes) * 100)) : 0;
         const idxStr = String(p.part_index).padStart(2, "0");
+        const css = PART_CSS[p.status] || p.status;
+        const done = css === "posted" || p.status === "staged";
         let tagLabel = p.status;
         let holdNote = "";
-        if (p.status === "staged") {
+        if (p.status === "saved") {
+          tagLabel = "SAVED";
+        } else if (p.status === "downloading") {
+          tagLabel = p.speed_mbps > 0 ? `${p.speed_mbps.toFixed(1)} MB/s` : `${pct}%`;
+        } else if (p.status === "staged") {
           tagLabel = "STAGED";
           holdNote = `<div class="part-hold-note">ORDER HOLD &middot; waiting for #${String(nextCommit).padStart(2, "0")}</div>`;
         } else if (p.status === "posted") {
@@ -376,21 +398,35 @@
         }
 
         return `
-          <div class="part-tile part-tile--${escHtml(p.status)}" title="${escHtml(p.filename)}${p.error_message ? "\nError: " + p.error_message : ""}">
+          <div class="part-tile part-tile--${escHtml(css)}" title="${escHtml(p.filename)}${p.error_message ? "\nError: " + p.error_message : ""}">
             <div class="part-top">
               <span class="part-idx">#${idxStr}</span>
-              <span class="part-state-tag tag--${escHtml(p.status)}">${escHtml(tagLabel)}</span>
+              <span class="part-state-tag tag--${escHtml(css)}">${escHtml(tagLabel)}</span>
             </div>
             <div class="part-fname">${escHtml(p.filename)}</div>
             ${holdNote}
-            <div class="part-bar"><div class="part-bar-fill" style="width:${p.status === "posted" || p.status === "staged" ? 100 : pct}%"></div></div>
+            <div class="part-bar"><div class="part-bar-fill" style="width:${done ? 100 : pct}%"></div></div>
             <div class="part-foot">
               <span>${fmtBytes(p.size_bytes)}</span>
-              <span>${p.status === "posted" ? "100%" : pct + "%"}</span>
+              <span>${css === "posted" ? "100%" : pct + "%"}</span>
             </div>
           </div>`;
       })
       .join("");
+  }
+
+  function subLineHtml(job, totalPct, partCount) {
+    if (isDownload(job)) {
+      return `
+        From: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
+        &nbsp;&rarr;&nbsp; <span class="mono">${escHtml(job.source_path)}</span>
+        &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
+        &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${partCount} saved`;
+    }
+    return `
+        Target: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
+        &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
+        &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${partCount} posted`;
   }
 
   function renderActiveJob(job, telemetry) {
@@ -408,11 +444,13 @@
               </p>
               <div class="empty-cta-row">
                 <button id="btnDeckNewJob" class="btn btn--primary" type="button">+ New Upload Job</button>
+                <button id="btnDeckDownload" class="btn btn--secondary" type="button">&darr; Download Files</button>
                 <button id="btnDeckAuth" class="btn btn--ghost" type="button">Sign in to Telegram</button>
               </div>
             </div>
           </div>`;
         $("btnDeckNewJob").onclick = openComposer;
+        $("btnDeckDownload").onclick = openDownloader;
         $("btnDeckAuth").onclick = openSettings;
       }
       return;
@@ -425,10 +463,7 @@
 
     // Fast in-place update when structure hasn't changed (preserves input focus & scroll!)
     if (state.renderedJobKey === structuralKey && $("activeSubLine") && $("conveyorGrid")) {
-      $("activeSubLine").innerHTML = `
-        Target: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
-        &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
-        &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${parts.length} posted`;
+      $("activeSubLine").innerHTML = subLineHtml(job, totalPct, parts.length);
       $("conveyorGrid").innerHTML = buildTilesHtml(parts, nextCommit);
       if (job.status === "splitting" && $("splitPctLabel") && $("splitPctBar")) {
         const pct = telemetry?.split_pct || 0;
@@ -466,10 +501,10 @@
       ? `
       <div class="live-tune-bar">
         <div class="tune-group mono-dim">
-          <span>Mode: <strong style="color:var(--ink-primary)">${job.mode === "autosplit" ? "Auto-Split 7z" : "Pre-Split"}</strong></span>
+          <span>Mode: <strong style="color:var(--ink-primary)">${isDownload(job) ? "Download" : job.mode === "autosplit" ? "Auto-Split 7z" : "Pre-Split"}</strong></span>
           <span>Concurrency: <strong style="color:var(--ink-primary)">${job.parallel_files} &times; ${job.workers_per_file} sockets</strong></span>
           ${elapsedSec !== null ? `<span>Duration: <strong style="color:var(--ink-primary)">${fmtEta(elapsedSec)}</strong></span>` : ""}
-          <span>Checksums: <strong style="color:var(--ink-primary)">${job.compute_sha256 ? "SHA-256" : "Off"}</strong></span>
+          <span>Checksums: <strong style="color:var(--ink-primary)">${job.compute_sha256 ? (isDownload(job) ? "Verify .sha256" : "SHA-256") : "Off"}</strong></span>
         </div>
         <span class="mono-dim">${escHtml(job.source_path)}</span>
       </div>`
@@ -484,10 +519,11 @@
             <span>Sockets / File</span>
             <input id="liveWorkers" type="number" min="1" max="20" value="${job.workers_per_file}" />
           </label>
+          ${isDownload(job) ? "" : `
           <label class="tune-inline">
             <span>Commit Cooldown (s)</span>
             <input id="liveCooldown" type="number" min="0.5" max="30" step="0.5" value="${job.commit_cooldown_s}" />
-          </label>
+          </label>`}
         </div>
         <button id="btnApplyTune" class="btn btn--secondary btn--xs" type="button">Apply Live Tuning</button>
       </div>`;
@@ -501,11 +537,7 @@
             ${job.dry_run ? `<span class="badge badge--amber">DRY RUN</span>` : ""}
             ${job.manifest_msg_id ? `<span class="badge badge--teal">MANIFEST #${job.manifest_msg_id}</span>` : ""}
           </div>
-          <div id="activeSubLine" class="active-sub">
-            Target: <strong>${escHtml(job.target_channel_title || job.target_channel_id)}</strong>
-            &nbsp;&middot;&nbsp; ${fmtBytes(job.uploaded_bytes)} / ${fmtBytes(job.total_bytes)} (${totalPct.toFixed(1)}%)
-            &nbsp;&middot;&nbsp; ${job.parts_posted || 0}/${parts.length} posted
-          </div>
+          <div id="activeSubLine" class="active-sub">${subLineHtml(job, totalPct, parts.length)}</div>
         </div>
         <div class="active-controls">
           ${isRunning ? `<button id="btnPauseJob" class="btn btn--secondary btn--sm" type="button">Pause</button>` : ""}
@@ -521,13 +553,20 @@
 
       <div class="conveyor-section">
         <div class="conveyor-head">
+          ${isDownload(job) ? `
+          <h4>Download Files (${parts.length} File${parts.length === 1 ? "" : "s"})</h4>
+          <div class="conveyor-legend">
+            <span><i class="c-dot c-dot--posted"></i>Saved</span>
+            <span><i class="c-dot c-dot--uploading"></i>Downloading</span>
+            <span><i class="c-dot c-dot--queued"></i>Queued</span>
+          </div>` : `
           <h4>Cargo Conveyor Matrix (${parts.length} Volume${parts.length === 1 ? "" : "s"})</h4>
           <div class="conveyor-legend">
             <span><i class="c-dot c-dot--posted"></i>Posted</span>
             <span><i class="c-dot c-dot--staged"></i>Staged (Order Hold)</span>
             <span><i class="c-dot c-dot--uploading"></i>Uploading</span>
             <span><i class="c-dot c-dot--queued"></i>Queued</span>
-          </div>
+          </div>`}
         </div>
         <div id="conveyorGrid" class="conveyor-grid">${buildTilesHtml(parts, nextCommit)}</div>
       </div>
@@ -553,11 +592,12 @@
     const tuneBtn = $("btnApplyTune");
     if (tuneBtn) {
       tuneBtn.onclick = async () => {
-        await api("PATCH", `/api/jobs/${job.id}/tune`, {
+        const body = {
           parallel_files: Number($("liveParallel").value),
           workers_per_file: Number($("liveWorkers").value),
-          commit_cooldown_s: Number($("liveCooldown").value),
-        });
+        };
+        if ($("liveCooldown")) body.commit_cooldown_s = Number($("liveCooldown").value);
+        await api("PATCH", `/api/jobs/${job.id}/tune`, body);
       };
     }
   }
@@ -759,8 +799,175 @@
     }
   }
 
+  /* ---------- Download Drawer ---------- */
+  const CHAT_TAGS = { channel: "[Channel]", supergroup: "[Group]", group: "[Group]", dm: "[DM]", bot: "[Bot]", saved: "" };
+
+  function dlChatId() {
+    return $("dlChatManual").value.trim() || $("dlChatSelect").value || "me";
+  }
+
+  function dlChatTitle() {
+    const manual = $("dlChatManual").value.trim();
+    if (manual) return manual;
+    const sel = $("dlChatSelect");
+    const opt = sel.options[sel.selectedIndex];
+    return opt ? opt.dataset.title || opt.textContent.trim() : "Saved Messages";
+  }
+
+  function showDlError(msg) {
+    const el = $("dlError");
+    if (!msg) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  function openDownloader() {
+    showDlError("");
+    $("downloadOverlay").classList.remove("hidden");
+    $("downloadOverlay").setAttribute("aria-hidden", "false");
+    if (!$("dlDestDir").value) $("dlDestDir").value = localStorage.getItem("tf.dlDest") || "";
+    loadDlChats(false);
+    updateDlTuning();
+  }
+
+  function updateDlTuning() {
+    $("valDlParallel").textContent = $("dlParallelFiles").value;
+    $("valDlWorkers").textContent = $("dlWorkersPerFile").value;
+  }
+
+  async function loadDlChats(refresh) {
+    try {
+      const res = await api("GET", `/api/download/chats?refresh=${refresh ? "true" : "false"}`);
+      const chats = res.chats || [];
+      const sel = $("dlChatSelect");
+      const current = sel.value;
+      if (!chats.length) {
+        sel.innerHTML = `<option value="me">Saved Messages (me) — sign in to load chats</option>`;
+        return;
+      }
+      sel.innerHTML = chats
+        .map((ch) => {
+          const handle = ch.username ? ` @${ch.username}` : "";
+          return `<option value="${escHtml(ch.id)}" data-title="${escHtml(ch.title)}">${CHAT_TAGS[ch.kind] || ""} ${escHtml(ch.title)}${escHtml(handle)}</option>`;
+        })
+        .join("");
+      if (current && [...sel.options].some((o) => o.value === current)) sel.value = current;
+    } catch {
+      // Not signed in yet
+    }
+  }
+
+  // reset=true: new chat/search, start from the newest files. false: load older ones.
+  async function loadDlFiles(reset) {
+    showDlError("");
+    const chatId = dlChatId();
+    if (reset || chatId !== state.dl.chatId) {
+      state.dl = { chatId, chatTitle: dlChatTitle(), files: [], selected: new Map(), nextOffsetId: null };
+      $("dlSelectAll").checked = false;
+    }
+    const params = new URLSearchParams({ chat_id: chatId, limit: "100", search: $("dlSearch").value.trim() });
+    if (state.dl.nextOffsetId) params.set("offset_id", String(state.dl.nextOffsetId));
+    $("btnDlLoadFiles").disabled = true;
+    $("btnDlMore").disabled = true;
+    try {
+      const res = await api("GET", `/api/download/files?${params}`);
+      state.dl.files.push(...(res.files || []));
+      state.dl.nextOffsetId = res.next_offset_id;
+      renderDlFiles();
+    } catch (err) {
+      showDlError(err.message);
+    } finally {
+      $("btnDlLoadFiles").disabled = false;
+      $("btnDlMore").disabled = false;
+    }
+  }
+
+  function renderDlFiles() {
+    $("dlFilesBox").classList.remove("hidden");
+    const list = $("dlFileList");
+    if (!state.dl.files.length) {
+      list.innerHTML = `<div class="muted small">No files found in this chat${$("dlSearch").value.trim() ? " for that search" : ""}.</div>`;
+    } else {
+      list.innerHTML = state.dl.files
+        .map((f) => {
+          const sel = state.dl.selected.has(f.message_id);
+          const date = f.date ? new Date(f.date * 1000).toLocaleDateString() : "";
+          const caption = f.caption ? `<span class="dl-caption">${escHtml(f.caption.split("\n")[0])}</span>` : "";
+          return `
+            <label class="dl-row ${sel ? "dl-row--selected" : ""}" title="${escHtml(f.filename)}">
+              <input type="checkbox" data-mid="${f.message_id}" ${sel ? "checked" : ""} />
+              <span class="dl-name">${escHtml(f.filename)}</span>
+              <span>${fmtBytes(f.size_bytes)}</span>
+              <span class="mono-dim">${escHtml(date)}</span>
+              ${caption}
+            </label>`;
+        })
+        .join("");
+      list.querySelectorAll("input[data-mid]").forEach((cb) => {
+        cb.onchange = () => toggleDlFile(Number(cb.dataset.mid), cb.checked);
+      });
+    }
+    $("btnDlMore").classList.toggle("hidden", !state.dl.nextOffsetId);
+    updateDlSelectionLabel();
+  }
+
+  function toggleDlFile(mid, on) {
+    const f = state.dl.files.find((x) => x.message_id === mid);
+    if (!f) return;
+    if (on) state.dl.selected.set(mid, f);
+    else state.dl.selected.delete(mid);
+    const cb = $("dlFileList").querySelector(`input[data-mid="${mid}"]`);
+    if (cb) cb.closest(".dl-row").classList.toggle("dl-row--selected", on);
+    updateDlSelectionLabel();
+  }
+
+  function updateDlSelectionLabel() {
+    let total = 0;
+    state.dl.selected.forEach((f) => (total += f.size_bytes));
+    const n = state.dl.selected.size;
+    $("dlSelectionLabel").textContent = n ? `${n} selected · ${fmtBytes(total)}` : "0 selected";
+  }
+
+  async function submitDownload() {
+    showDlError("");
+    if (!state.dl.selected.size) {
+      showDlError("Load a chat's files and select at least one.");
+      return;
+    }
+    const dest = $("dlDestDir").value.trim();
+    if (!dest) {
+      showDlError("Choose a folder to save the files to.");
+      return;
+    }
+    const payload = {
+      chat_id: state.dl.chatId,
+      chat_title: state.dl.chatTitle || state.dl.chatId,
+      message_ids: [...state.dl.selected.keys()],
+      dest_dir: dest,
+      name: $("dlName").value.trim(),
+      workers_per_file: Number($("dlWorkersPerFile").value),
+      parallel_files: Number($("dlParallelFiles").value),
+      verify_sha256: $("dlVerify").checked,
+    };
+    $("btnSubmitDownload").disabled = true;
+    try {
+      const res = await api("POST", "/api/downloads", payload);
+      localStorage.setItem("tf.dlDest", dest);
+      state.selectedJobId = res.job.id;
+      closeOverlay("downloadOverlay");
+    } catch (err) {
+      showDlError(err.message);
+    } finally {
+      $("btnSubmitDownload").disabled = false;
+    }
+  }
+
   /* ---------- Local Filesystem Browser ---------- */
-  async function openFsBrowser() {
+  async function openFsBrowser(inputId = "jobSourcePath", dirsOnly = false) {
+    state.fsTarget = { inputId, dirsOnly };
     $("fsOverlay").classList.remove("hidden");
     $("fsOverlay").setAttribute("aria-hidden", "false");
     const dRes = await api("GET", "/api/fs/drives");
@@ -771,7 +978,7 @@
     drivesBar.querySelectorAll("button").forEach((b) => {
       b.onclick = () => loadFsDir(b.dataset.drive);
     });
-    const startPath = $("jobSourcePath").value.trim() || dRes.default_path || "";
+    const startPath = $(inputId).value.trim() || dRes.default_path || "";
     await loadFsDir(startPath);
   }
 
@@ -800,10 +1007,10 @@
         el.onclick = () => {
           if (el.dataset.dir === "1") {
             loadFsDir(el.dataset.path);
-          } else {
-            $("jobSourcePath").value = el.dataset.path;
+          } else if (!state.fsTarget.dirsOnly) {
+            $(state.fsTarget.inputId).value = el.dataset.path;
             closeOverlay("fsOverlay");
-            scanCurrentSource();
+            if (state.fsTarget.inputId === "jobSourcePath") scanCurrentSource();
           }
         };
       });
@@ -865,6 +1072,23 @@
   function bindEvents() {
     $("btnOpenComposer").onclick = openComposer;
     $("btnOpenSettings").onclick = openSettings;
+
+    $("btnOpenDownloader").onclick = openDownloader;
+    $("btnDlRefreshChats").onclick = () => loadDlChats(true);
+    $("btnDlLoadFiles").onclick = () => loadDlFiles(true);
+    $("dlSearch").onkeydown = (e) => {
+      if (e.key === "Enter") loadDlFiles(true);
+    };
+    $("btnDlMore").onclick = () => loadDlFiles(false);
+    $("dlSelectAll").onchange = () => {
+      const on = $("dlSelectAll").checked;
+      state.dl.files.forEach((f) => (on ? state.dl.selected.set(f.message_id, f) : state.dl.selected.delete(f.message_id)));
+      renderDlFiles();
+    };
+    $("btnDlBrowse").onclick = () => openFsBrowser("dlDestDir", true);
+    $("dlParallelFiles").oninput = updateDlTuning;
+    $("dlWorkersPerFile").oninput = updateDlTuning;
+    $("btnSubmitDownload").onclick = submitDownload;
     $("accountPill").onclick = openSettings;
 
     document.querySelectorAll("[data-close]").forEach((btn) => {
@@ -884,7 +1108,7 @@
     $("jobWorkersPerFile").oninput = updatePlannedSockets;
     $("jobCooldown").oninput = updatePlannedSockets;
 
-    $("btnBrowseFs").onclick = openFsBrowser;
+    $("btnBrowseFs").onclick = () => openFsBrowser("jobSourcePath", false);
     $("btnScanSource").onclick = scanCurrentSource;
     $("btnRefreshChannels").onclick = () => loadChannels(true);
     $("btnSubmitJob").onclick = submitJob;
@@ -894,9 +1118,9 @@
     };
     $("btnFsSelectDir").onclick = () => {
       if (state.fsPath) {
-        $("jobSourcePath").value = state.fsPath;
+        $(state.fsTarget.inputId).value = state.fsPath;
         closeOverlay("fsOverlay");
-        scanCurrentSource();
+        if (state.fsTarget.inputId === "jobSourcePath") scanCurrentSource();
       }
     };
 

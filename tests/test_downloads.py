@@ -1,0 +1,304 @@
+"""Download feature tests, using a fake Telegram that serves real bytes for getFile."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from telethon import errors
+
+from backend import coordinator as coord_mod
+from backend.coordinator import UploadCoordinator, _guess_package_name
+from backend.db import Database, bitset_create, bitset_set
+from backend.downloader import (
+    DOWNLOAD_CHUNK,
+    PART_SUFFIX,
+    download_file_parallel,
+    parse_sha256_file,
+    safe_filename,
+    unique_path,
+)
+from backend.models import CreateDownloadRequest
+from backend.mtproto_pool import SharedFloodGate
+from backend.telegram_client import TelegramManager
+
+
+def rpc(cls):
+    try:
+        return cls(None)
+    except TypeError:
+        return cls(None, 0)
+
+
+class FakeGetFileSender:
+    """Serves upload.getFile from in-memory files, keyed by document id."""
+
+    def __init__(self, files: dict[int, bytes], failures: list[BaseException] | None = None,
+                 expired_refs: set[bytes] | None = None) -> None:
+        self.files = files
+        self.failures = list(failures or [])
+        self.expired_refs = expired_refs or set()
+        self.requested: list[tuple[int, int]] = []  # (doc id, offset)
+
+    async def send(self, req):
+        assert req.offset % DOWNLOAD_CHUNK == 0 and req.limit == DOWNLOAD_CHUNK
+        assert req.cdn_supported is False
+        if req.location.file_reference in self.expired_refs:
+            raise rpc(errors.FileReferenceExpiredError)
+        if self.failures:
+            raise self.failures.pop(0)
+        self.requested.append((req.location.id, req.offset))
+        await asyncio.sleep(0)
+        data = self.files[req.location.id]
+        return SimpleNamespace(bytes=data[req.offset:req.offset + req.limit])
+
+
+class FakePool:
+    def __init__(self, sender) -> None:
+        self.sender = sender
+        self.max_sockets = 16
+        self.active_sockets = 0
+        self.connected_sockets = 1
+
+    async def acquire(self):
+        return self.sender
+
+    async def release(self, sender, broken: bool = False):
+        pass
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def fast_retries(monkeypatch):
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(_s, *a, **k):
+        await real_sleep(0)
+
+    monkeypatch.setattr("backend.downloader.random.uniform", lambda a, b: 0.0)
+    monkeypatch.setattr("backend.downloader.asyncio.sleep", no_sleep)
+
+
+def _events():
+    pause, cancel = asyncio.Event(), asyncio.Event()
+    pause.set()
+    return pause, cancel
+
+
+# ---------- the chunk downloader ----------
+
+def test_parallel_download_reassembles_file(tmp_path: Path):
+    async def _run():
+        data = os.urandom(3 * DOWNLOAD_CHUNK + 12345)  # 4 chunks, last one short
+        sender = FakeGetFileSender(
+            {7: data},
+            failures=[rpc(errors.RpcCallFailError), ConnectionError("reset")],
+            expired_refs={b"old"},
+        )
+        loc = {"loc": SimpleNamespace(id=7, file_reference=b"old")}
+        refreshes = 0
+
+        async def refresh():
+            nonlocal refreshes
+            refreshes += 1
+            loc["loc"] = SimpleNamespace(id=7, file_reference=b"new")
+
+        got: list[int] = []
+
+        async def on_chunk(i, n):
+            got.append(i)
+
+        async def on_flood(s, p):
+            pass
+
+        pause, cancel = _events()
+        bitset = bitset_create(4)
+        out = tmp_path / ("f.bin" + PART_SUFFIX)
+        await download_file_parallel(
+            pool=FakePool(sender), part_path=out, size=len(data),
+            get_location=lambda: loc["loc"], refresh_location=refresh,
+            completed_bitset=bitset, total_chunks=4, workers_getter=lambda: 4,
+            pause_event=pause, cancel_event=cancel, flood_gate=SharedFloodGate(),
+            on_chunk_downloaded=on_chunk, on_flood_wait=on_flood,
+        )
+        assert out.read_bytes() == data
+        assert sorted(got) == [0, 1, 2, 3]
+        assert refreshes == 1  # four sockets hit the expiry, one refresh
+
+    asyncio.run(_run())
+
+
+def test_download_resumes_only_missing_chunks(tmp_path: Path):
+    async def _run():
+        data = os.urandom(4 * DOWNLOAD_CHUNK)
+        sender = FakeGetFileSender({1: data})
+        out = tmp_path / ("f.bin" + PART_SUFFIX)
+        # Pretend chunks 0 and 2 were downloaded before a restart.
+        partial = bytearray(len(data))
+        partial[0:DOWNLOAD_CHUNK] = data[0:DOWNLOAD_CHUNK]
+        partial[2 * DOWNLOAD_CHUNK:3 * DOWNLOAD_CHUNK] = data[2 * DOWNLOAD_CHUNK:3 * DOWNLOAD_CHUNK]
+        out.write_bytes(bytes(partial))
+        bitset = bitset_create(4)
+        bitset_set(bitset, 0)
+        bitset_set(bitset, 2)
+
+        async def noop(*a):
+            pass
+
+        pause, cancel = _events()
+        await download_file_parallel(
+            pool=FakePool(sender), part_path=out, size=len(data),
+            get_location=lambda: SimpleNamespace(id=1, file_reference=b"r"), refresh_location=noop,
+            completed_bitset=bitset, total_chunks=4, workers_getter=lambda: 4,
+            pause_event=pause, cancel_event=cancel, flood_gate=SharedFloodGate(),
+            on_chunk_downloaded=noop, on_flood_wait=noop,
+        )
+        assert sorted(off for _, off in sender.requested) == [DOWNLOAD_CHUNK, 3 * DOWNLOAD_CHUNK]
+        assert out.read_bytes() == data
+
+    asyncio.run(_run())
+
+
+# ---------- filename safety and helpers ----------
+
+def test_safe_filename_blocks_paths_and_bad_names():
+    assert safe_filename("..\\..\\Windows\\evil.exe", "x") == "evil.exe"
+    assert safe_filename("../../etc/passwd", "x") == "passwd"
+    assert safe_filename('a:b?c*"d.7z', "x") == "a_b_c__d.7z"
+    assert safe_filename("CON.txt", "x") == "_CON.txt"
+    assert safe_filename("   ", "file_5") == "file_5"
+    assert safe_filename(None, "file_5") == "file_5"
+
+
+def test_unique_path_keeps_volume_extension(tmp_path: Path):
+    (tmp_path / "Pack.7z.001").write_bytes(b"x")
+    assert unique_path(tmp_path / "Pack.7z.001").name == "Pack (2).7z.001"
+    assert unique_path(tmp_path / "New.7z.001", taken={"new.7z.001"}).name == "New (2).7z.001"
+    assert unique_path(tmp_path / "Free.bin").name == "Free.bin"
+
+
+def test_parse_sha256_and_package_name():
+    text = f"{'a' * 64}  Pack.7z.001\n{'B' * 64} *Pack.7z.002\njunk line\n"
+    assert parse_sha256_file(text) == {"Pack.7z.001": "a" * 64, "Pack.7z.002": "b" * 64}
+    assert _guess_package_name(["Pack.7z.001", "Pack.7z.002", "Pack.sha256"]) == "Pack"
+    assert _guess_package_name(["A.7z.001", "B.7z.001"]) == ""
+
+
+# ---------- whole download jobs through the coordinator ----------
+
+def _fake_message(mid: int, doc_id: int, name: str, data: bytes):
+    doc = SimpleNamespace(id=doc_id, access_hash=1, file_reference=b"r", dc_id=4, size=len(data), mime_type="")
+    return SimpleNamespace(id=mid, document=doc, file=SimpleNamespace(name=name))
+
+
+def _signed_in_tg(messages: dict[int, object]) -> TelegramManager:
+    tg = TelegramManager()
+    me = SimpleNamespace(id=1, premium=True, username="u", first_name="", last_name="", phone="")
+    tg.client = SimpleNamespace(is_connected=lambda: True, session=SimpleNamespace(dc_id=2))  # type: ignore[assignment]
+    tg._me = me
+
+    async def get_documents(chat, ids):
+        return {i: messages[i] for i in ids if i in messages}
+
+    async def refresh_me():
+        pass
+
+    tg.get_documents = get_documents  # type: ignore[method-assign]
+    tg.refresh_me = refresh_me  # type: ignore[method-assign]
+    return tg
+
+
+async def _run_download_job(tmp_path: Path, files: dict[str, bytes], sums_override: dict[str, str] | None = None,
+                            pre_existing: dict[str, bytes] | None = None):
+    names = list(files)
+    blobs = dict(files)
+    sums = {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
+    sums.update(sums_override or {})
+    blobs["Pack.sha256"] = "".join(f"{h}  {n}\n" for n, h in sums.items()).encode()
+    names.append("Pack.sha256")
+
+    messages, served = {}, {}
+    for i, n in enumerate(names, start=1):
+        messages[100 + i] = _fake_message(100 + i, 900 + i, n, blobs[n])
+        served[900 + i] = blobs[n]
+
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    for n, d in (pre_existing or {}).items():
+        (dest / n).write_bytes(d)
+
+    db = Database(tmp_path / "t.db")
+    await db.connect()
+    coord = UploadCoordinator(db, _signed_in_tg(messages))
+    sender = FakeGetFileSender(served)
+    coord._get_download_pool = lambda dc: FakePool(sender)  # type: ignore[method-assign]
+    try:
+        job = await coord.create_download_job(CreateDownloadRequest(
+            chat_id="-100123", chat_title="Mods", message_ids=list(messages), dest_dir=str(dest),
+            workers_per_file=4, parallel_files=2, verify_sha256=True,
+        ))
+        for _ in range(400):
+            cur = await db.get_job(job["id"], include_parts=True)
+            if cur["status"] in ("completed", "failed"):
+                break
+            await asyncio.sleep(0.02)
+        return cur, dest, sender
+    finally:
+        await coord.stop()
+        await db.close()
+
+
+def test_download_job_saves_and_verifies(tmp_path: Path):
+    files = {
+        "Pack.7z.001": os.urandom(2 * DOWNLOAD_CHUNK + 5),
+        "Pack.7z.002": os.urandom(DOWNLOAD_CHUNK // 3),
+    }
+    job, dest, _ = asyncio.run(_run_download_job(tmp_path, files))
+    assert job["status"] == "completed", job.get("error_message")
+    assert job["name"] == "Pack"
+    for n, d in files.items():
+        assert (dest / n).read_bytes() == d
+    assert not list(dest.glob("*" + PART_SUFFIX))
+    assert all(p["status"] == "saved" for p in job["parts"])
+    assert {p["filename"]: p["sha256"] for p in job["parts"] if p["sha256"]} == {
+        n: hashlib.sha256(d).hexdigest() for n, d in files.items()
+    }
+
+
+def test_download_job_flags_checksum_mismatch(tmp_path: Path):
+    files = {"Pack.7z.001": os.urandom(DOWNLOAD_CHUNK + 1), "Pack.7z.002": os.urandom(4096)}
+    job, dest, _ = asyncio.run(_run_download_job(tmp_path, files, sums_override={"Pack.7z.002": "0" * 64}))
+    assert job["status"] == "failed"
+    assert "Checksum mismatch" in job["error_message"]
+    bad = next(p for p in job["parts"] if p["filename"] == "Pack.7z.002")
+    assert bad["status"] == "failed"
+    # The corrupt copy is moved aside so Resume downloads it again under the same name.
+    assert not (dest / "Pack.7z.002").exists()
+    assert (dest / ("Pack.7z.002" + PART_SUFFIX)).exists()
+    assert (dest / "Pack.7z.001").exists()
+
+
+def test_download_job_skips_files_already_on_disk(tmp_path: Path):
+    files = {"Pack.7z.001": os.urandom(DOWNLOAD_CHUNK + 1), "Pack.7z.002": os.urandom(5000)}
+    job, dest, sender = asyncio.run(_run_download_job(
+        tmp_path, files, pre_existing={"Pack.7z.001": files["Pack.7z.001"]}))
+    assert job["status"] == "completed", job.get("error_message")
+    first_doc_id = 901  # Pack.7z.001
+    assert all(doc != first_doc_id for doc, _ in sender.requested)
+    assert (dest / "Pack.7z.002").read_bytes() == files["Pack.7z.002"]
+
+
+def test_download_never_overwrites_a_different_file(tmp_path: Path):
+    files = {"Pack.7z.001": os.urandom(5000)}
+    job, dest, _ = asyncio.run(_run_download_job(
+        tmp_path, files, pre_existing={"Pack.7z.001": b"my own different file"}))
+    # Same name but different size: the existing file is kept and the download gets a new name.
+    assert (dest / "Pack.7z.001").read_bytes() == b"my own different file"
+    assert (dest / "Pack (2).7z.001").read_bytes() == files["Pack.7z.001"]
+    # The checksum file names the original, so that one can't be matched: not a failure.
+    assert job["status"] == "completed", job.get("error_message")

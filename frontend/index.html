@@ -38,6 +38,7 @@
 
       <div class="rail-actions">
         <button id="btnOpenComposer" class="btn btn--primary" type="button">+ New Job</button>
+        <button id="btnOpenDownloader" class="btn btn--secondary" type="button">&darr; Download</button>
         <button id="btnOpenSettings" class="btn btn--ghost" type="button">Account &amp; Engine</button>
       </div>
     </header>
@@ -278,6 +279,95 @@
     </div>
   </div>
 
+  <!-- Slide-over: Download Files -->
+  <div id="downloadOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="downloadTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="downloadTitle">Download Files</h2>
+          <p class="muted">Pick files from a chat or channel and download them over parallel connections. Stopped downloads resume where they left off.</p>
+        </div>
+        <button class="icon-btn" data-close="downloadOverlay" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="form-grid">
+          <div class="field field--full">
+            <label for="dlChatSelect">From Chat or Channel</label>
+            <div class="input-row">
+              <select id="dlChatSelect">
+                <option value="me">Saved Messages (me)</option>
+              </select>
+              <button id="btnDlRefreshChats" class="btn btn--ghost btn--sm" type="button" title="Reload chats from Telegram">Refresh</button>
+            </div>
+            <input id="dlChatManual" type="text" placeholder="Or enter @username / -1001234567890" class="mono mt-xs" />
+          </div>
+          <div class="field field--full">
+            <label for="dlSearch">Search File Names (optional)</label>
+            <div class="input-row">
+              <input id="dlSearch" type="text" placeholder="e.g. Skyrim" />
+              <button id="btnDlLoadFiles" class="btn btn--secondary" type="button">Load Files</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="dlFilesBox" class="scan-box hidden">
+          <div class="scan-summary">
+            <label class="checkbox-row">
+              <input id="dlSelectAll" type="checkbox" />
+              <span>Select all shown</span>
+            </label>
+            <strong id="dlSelectionLabel" class="mono">0 selected</strong>
+          </div>
+          <div id="dlFileList" class="scan-table dl-table"></div>
+          <div class="mt-xs">
+            <button id="btnDlMore" class="btn btn--ghost btn--xs hidden" type="button">Load older files</button>
+          </div>
+        </div>
+
+        <div class="sub-panel">
+          <div class="sub-panel-title">Destination &amp; Concurrency</div>
+          <div class="form-grid">
+            <div class="field field--full">
+              <label for="dlDestDir">Save to Folder</label>
+              <div class="input-row">
+                <input id="dlDestDir" type="text" class="mono" placeholder="D:\Downloads\Mods" />
+                <button id="btnDlBrowse" class="btn btn--ghost" type="button">Browse</button>
+              </div>
+            </div>
+            <div class="field field--full">
+              <label for="dlName">Job Name (optional)</label>
+              <input id="dlName" type="text" placeholder="Taken from the file names if left blank" />
+            </div>
+          </div>
+          <div class="tuning-grid mt-sm">
+            <div class="field">
+              <label for="dlParallelFiles">Parallel Files (<span id="valDlParallel" class="mono">2</span>)</label>
+              <input id="dlParallelFiles" type="range" min="1" max="4" value="2" />
+              <span class="hint">Files downloaded at the same time</span>
+            </div>
+            <div class="field">
+              <label for="dlWorkersPerFile">Sockets / File (<span id="valDlWorkers" class="mono">8</span>)</label>
+              <input id="dlWorkersPerFile" type="range" min="1" max="16" value="8" />
+              <span class="hint">1 MiB chunks fetched in parallel per file</span>
+            </div>
+          </div>
+          <label class="checkbox-row mt-sm">
+            <input id="dlVerify" type="checkbox" checked />
+            <span>Check files against a <code>.sha256</code> file if one is selected</span>
+          </label>
+        </div>
+
+        <div id="dlError" class="alert alert--error hidden"></div>
+      </div>
+
+      <div class="drawer-footer">
+        <button class="btn btn--ghost" data-close="downloadOverlay" type="button">Cancel</button>
+        <button id="btnSubmitDownload" class="btn btn--primary" type="button">Download Selected</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Local Filesystem Browser -->
   <div id="fsOverlay" class="overlay hidden" aria-hidden="true">
     <div class="modal" role="dialog" aria-labelledby="fsTitle">
@@ -378,7 +468,7 @@
               <input id="cfgSevenZip" type="text" class="mono" placeholder="C:\Program Files\7-Zip\7z.exe" />
             </div>
             <div class="field field--full">
-              <label for="cfgStagingDir">Auto-Split Staging Directory (use O: for space)</label>
+              <label for="cfgStagingDir">Auto-Split Staging Directory (needs room for a full copy of the pack)</label>
               <input id="cfgStagingDir" type="text" class="mono" />
             </div>
             <div class="field">

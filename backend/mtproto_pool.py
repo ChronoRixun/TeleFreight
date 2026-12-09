@@ -5,7 +5,7 @@ import hashlib
 import random
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable  # noqa: F401
 
 from telethon import TelegramClient, errors, functions
 from telethon.network import MTProtoSender
@@ -83,11 +83,20 @@ class SharedFloodGate:
 
 
 class MTProtoUploadPool:
-    """Pool of independent MTProtoSender sockets sharing the user's home-DC auth key."""
+    """Pool of independent MTProtoSender sockets to one data centre.
 
-    def __init__(self, client: TelegramClient, max_sockets: int = 16) -> None:
+    For the home DC (the default) every socket reuses the session's auth key. For
+    another DC (downloads of files stored elsewhere), the first socket signs in
+    there by exporting/importing the authorization, and the rest reuse that new key.
+    """
+
+    def __init__(self, client: TelegramClient, max_sockets: int = 16, dc_id: int | None = None) -> None:
         self.client = client
         self.max_sockets = max(1, max_sockets)
+        home = client.session.dc_id
+        self.dc_id: int = dc_id if dc_id is not None else home
+        self.is_home = self.dc_id == home
+        self._foreign_auth_key: Any = None
         self._senders: list[MTProtoSender] = []
         self._available: asyncio.Queue[MTProtoSender] = asyncio.Queue()
         self._lock = asyncio.Lock()
@@ -101,10 +110,22 @@ class MTProtoUploadPool:
     def active_sockets(self) -> int:
         return self._active_count
 
-    async def _create_home_sender(self) -> MTProtoSender:
-        session = self.client.session
+    async def _create_sender(self) -> MTProtoSender:
+        if self.is_home:
+            session = self.client.session
+            auth_key, address, port = session.auth_key, session.server_address, session.port
+        else:
+            if self._foreign_auth_key is None:
+                # First socket to this DC: Telethon connects, exports our authorization
+                # from the home DC and imports it here, creating an auth key for this DC.
+                sender = await self.client._create_exported_sender(self.dc_id)
+                self._foreign_auth_key = sender.auth_key
+                return sender
+            dc = await self.client._get_dc(self.dc_id)
+            auth_key, address, port = self._foreign_auth_key, dc.ip_address, dc.port
+
         sender = MTProtoSender(
-            session.auth_key,
+            auth_key,
             loggers=self.client._log,
             retries=5,
             delay=1,
@@ -112,9 +133,9 @@ class MTProtoUploadPool:
         )
         await sender.connect(
             self.client._connection(
-                session.server_address,
-                session.port,
-                session.dc_id,
+                address,
+                port,
+                self.dc_id,
                 loggers=self.client._log,
                 proxy=self.client._proxy,
                 local_addr=self.client._local_addr,
@@ -149,7 +170,7 @@ class MTProtoUploadPool:
 
         async with self._lock:
             if len(self._senders) < self.max_sockets:
-                sender = await self._create_home_sender()
+                sender = await self._create_sender()
                 self._senders.append(sender)
                 self._active_count += 1
                 return sender

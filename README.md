@@ -15,6 +15,15 @@ It runs locally as a small web app with a live dashboard.
 - **Checksums:** optional SHA-256 for every part, posted as a `.sha256` file people can check downloads against.
 - **Manifest:** an optional closing message listing every part.
 
+## Downloads
+
+TeleFreight can also download files from any chat you can read: channels, groups, DMs or Saved Messages.
+
+- **Pick files:** choose a chat, optionally search by file name, and tick the files you want.
+- **Parallel and resumable:** each file is fetched in 1 MiB chunks over several connections and written straight to its place on disk. A stopped download picks up where it left off.
+- **Safe on disk:** files download as `<name>.tfpart` and get their real name only when complete. An existing file is never overwritten; a different file with the same name gets `(2)` added. A finished file with the same name and size is treated as already downloaded.
+- **Checksum check:** if a `.sha256` file is among the selected files (TeleFreight uploads post one), every file it lists is checked after download. A corrupt file is flagged, and Resume downloads it again.
+
 ## Telegram limits
 
 | Account | Max file size | Volume size to use |

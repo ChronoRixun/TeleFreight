@@ -17,6 +17,7 @@ from .models import (
     AuthCredentialsRequest,
     AuthStartRequest,
     AuthVerifyRequest,
+    CreateDownloadRequest,
     CreateJobRequest,
     ScanSourceRequest,
     SettingsUpdate,
@@ -137,6 +138,38 @@ async def auth_logout() -> dict[str, Any]:
 async def get_channels(refresh: bool = False) -> dict[str, Any]:
     channels = await tg.list_channels(refresh=refresh)
     return {"channels": channels}
+
+
+# ---------- Downloads ----------
+
+@app.get("/api/download/chats")
+async def download_chats(refresh: bool = False) -> dict[str, Any]:
+    return {"chats": await tg.list_source_chats(refresh=refresh)}
+
+
+@app.get("/api/download/files")
+async def download_files(
+    chat_id: str,
+    offset_id: int = 0,
+    limit: int = Query(default=50, ge=1, le=200),
+    search: str = "",
+) -> dict[str, Any]:
+    if not tg.client or not tg.status()["authorized"]:
+        raise HTTPException(status_code=400, detail="Sign in to Telegram first.")
+    try:
+        return await tg.list_files(chat_id, offset_id=offset_id, limit=limit, search=search.strip())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Couldn't list files in {chat_id}: {exc}")
+
+
+@app.post("/api/downloads")
+async def create_download(req: CreateDownloadRequest) -> dict[str, Any]:
+    try:
+        return {"job": await coordinator.create_download_job(req)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 # ---------- Local Filesystem Browser & Scanner ----------

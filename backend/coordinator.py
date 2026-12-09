@@ -5,6 +5,7 @@ import io
 import math
 import os
 import random
+import re
 import shutil
 import time
 from collections import deque
@@ -21,7 +22,16 @@ from .db import (
     bitset_from_hex,
     bitset_to_hex,
 )
-from .models import CreateJobRequest, TuneJobRequest
+from .downloader import (
+    PART_SUFFIX,
+    document_location,
+    download_chunks,
+    download_file_parallel,
+    parse_sha256_file,
+    safe_filename,
+    unique_path,
+)
+from .models import CreateDownloadRequest, CreateJobRequest, TuneJobRequest
 from .mtproto_pool import (
     MTProtoUploadPool,
     SharedFloodGate,
@@ -132,7 +142,11 @@ class UploadCoordinator:
         self.flood_gate = SharedFloodGate()
         self.global_meter = SpeedMeter(window_s=3.0)
         self._pool: MTProtoUploadPool | None = None
+        # Download sockets, one pool per data centre the files live on.
+        self._download_pools: dict[int, MTProtoUploadPool] = {}
         self._runtimes: dict[str, JobRuntime] = {}
+        self._job_tasks: set[asyncio.Task[None]] = set()
+        self._stopping = False
         self._active_job_id: str | None = None
         self._ws_clients: set[Any] = set()
         self._telemetry_task: asyncio.Task[None] | None = None
@@ -142,16 +156,41 @@ class UploadCoordinator:
         self._telemetry_task = asyncio.create_task(self._telemetry_loop())
 
     async def stop(self) -> None:
+        self._stopping = True  # don't start queued jobs while shutting down
         for rt in list(self._runtimes.values()):
             rt.cancel_event.set()
             rt.pause_event.set()
             if rt.task and not rt.task.done():
                 rt.task.cancel()
+        # Let job tasks finish their cleanup (status updates) before the DB closes.
+        if self._job_tasks:
+            await asyncio.gather(*list(self._job_tasks), return_exceptions=True)
         if self._telemetry_task and not self._telemetry_task.done():
             self._telemetry_task.cancel()
         if self._pool:
             await self._pool.close()
             self._pool = None
+        await self._close_download_pools()
+
+    async def _close_download_pools(self) -> None:
+        pools = list(self._download_pools.values())
+        self._download_pools.clear()
+        for p in pools:
+            try:
+                await p.close()
+            except Exception:
+                pass
+
+    def _get_download_pool(self, dc_id: int) -> MTProtoUploadPool:
+        assert self.tg.client is not None, "Telegram client not authorized"
+        max_sockets = int(load_config().get("max_total_sockets", 16))
+        pool = self._download_pools.get(dc_id)
+        if pool is None or pool.client is not self.tg.client:
+            pool = MTProtoUploadPool(self.tg.client, max_sockets=max_sockets, dc_id=dc_id)
+            self._download_pools[dc_id] = pool
+        else:
+            pool.max_sockets = max_sockets
+        return pool
 
     def register_ws(self, ws: Any) -> None:
         self._ws_clients.add(ws)
@@ -314,6 +353,8 @@ class UploadCoordinator:
         await self.db.update_job(job_id, status=phase if rt.pause_event.is_set() else "paused")
 
     async def _maybe_schedule_next(self) -> None:
+        if self._stopping:
+            return
         async with self._scheduler_lock:
             if self._active_job_id is not None:
                 rt = self._runtimes.get(self._active_job_id)
@@ -339,6 +380,8 @@ class UploadCoordinator:
         self._runtimes[job_id] = rt
         self._active_job_id = job_id
         rt.task = asyncio.create_task(self._run_job(job_id, rt))
+        self._job_tasks.add(rt.task)
+        rt.task.add_done_callback(self._job_tasks.discard)
 
     async def pause_job(self, job_id: str) -> dict[str, Any] | None:
         rt = self._runtimes.get(job_id)
@@ -363,7 +406,7 @@ class UploadCoordinator:
         else:
             # Re-queue failed/paused job for resumption from DB state (chunk bitsets preserved!)
             await self.db.conn.execute(
-                "UPDATE parts SET status = 'queued', error_message = NULL WHERE job_id = ? AND status IN ('failed', 'uploading', 'committing', 'staged')",
+                "UPDATE parts SET status = 'queued', error_message = NULL WHERE job_id = ? AND status IN ('failed', 'uploading', 'committing', 'staged', 'downloading')",
                 (job_id,),
             )
             await self.db.conn.commit()
@@ -382,7 +425,7 @@ class UploadCoordinator:
         if job and job["status"] not in ("completed", "cancelled"):
             await self.db.update_job(job_id, status="cancelled")
             await self.db.conn.execute(
-                "UPDATE parts SET status = 'cancelled' WHERE job_id = ? AND status != 'posted'",
+                "UPDATE parts SET status = 'cancelled' WHERE job_id = ? AND status NOT IN ('posted', 'saved')",
                 (job_id,),
             )
             await self.db.conn.commit()
@@ -392,6 +435,7 @@ class UploadCoordinator:
 
     async def delete_job(self, job_id: str) -> None:
         job = await self.db.get_job(job_id, include_parts=False)
+        parts_before_delete = await self.db.get_parts(job_id) if job else []
         rt = self._runtimes.get(job_id)
         if rt:
             rt.cancel_event.set()
@@ -409,6 +453,23 @@ class UploadCoordinator:
 
         # Auto-split jobs stage a full copy of the source; free that space.
         # Only ever <staging root>/<job_id>, and never anything holding the source.
+        # Download jobs: finished files are yours and stay; remove only our unfinished
+        # .tfpart files for this job's parts.
+        if job and job["mode"] == "download" and parts_before_delete:
+            removed_parts = 0
+            for p in parts_before_delete:
+                if p["status"] == "saved":
+                    continue
+                tmp = Path(p["file_path"] + PART_SUFFIX)
+                try:
+                    if tmp.is_file():
+                        tmp.unlink()
+                        removed_parts += 1
+                except OSError:
+                    pass
+            if removed_parts:
+                await self.emit_event("info", f"Removed {removed_parts} unfinished download file(s)")
+
         if job and job["mode"] == "autosplit" and job.get("staging_path"):
             stage = Path(job["staging_path"])
             if stage.name == job_id:
@@ -457,6 +518,61 @@ class UploadCoordinator:
         )
         await self._push_snapshot()
 
+    async def _handle_flood(
+        self, job_id: str, rt: JobRuntime, seconds: int, is_premium_wait: bool, what: str
+    ) -> None:
+        """Shared FloodWait handling for uploads and downloads (`what` is for the log)."""
+        kind = "FLOOD_PREMIUM_WAIT" if is_premium_wait else "FLOOD_WAIT"
+        # FLOOD_PREMIUM_WAIT is Telegram's routine speed throttle on non-Premium
+        # accounts: short, expected, and not a sign we're sending too many requests.
+        # Wait it out with a small margin and don't step down.
+        margin = 0.5 if is_premium_wait else 3.0
+        wait_s, is_new = self.flood_gate.trigger(seconds, kind, margin_s=margin)
+        if not is_new:
+            return  # Same burst, already handled; the gate was just extended.
+        if is_premium_wait:
+            rt.premium_wait_count += 1
+            # Log the first, then every 25th, so the event feed isn't flooded.
+            if rt.premium_wait_count == 1 or rt.premium_wait_count % 25 == 0:
+                await self.emit_event(
+                    "flood",
+                    f"Telegram is throttling {what} (FLOOD_PREMIUM_WAIT {seconds}s, "
+                    f"{rt.premium_wait_count} so far). Normal without Premium.",
+                    job_id=job_id,
+                )
+            return
+        if rt.pause_event.is_set():  # don't overwrite a user's "paused"
+            await self.db.update_job(job_id, status="flood_wait")
+        cfg = load_config()
+        stepped_msg = ""
+        if cfg.get("auto_stepdown_on_flood") and self.flood_gate.recent_count() >= 2 and rt.workers_per_file > 2:
+            new_w = max(2, math.floor(rt.workers_per_file * 0.75))
+            if new_w < rt.workers_per_file:
+                rt.workers_per_file = new_w
+                await self.db.update_job(job_id, workers_per_file=new_w)
+                stepped_msg = f" (auto-stepped workers/file down to {new_w})"
+        await self.emit_event(
+            "flood",
+            f"Telegram {kind} ({seconds}s) — pausing all sockets for {wait_s:.0f}s{stepped_msg}",
+            job_id=job_id,
+        )
+
+    async def _maybe_step_up(self, job_id: str, rt: JobRuntime) -> None:
+        """Undo an auto step-down one worker at a time after 10 quiet minutes."""
+        if rt.workers_per_file >= rt.target_workers:
+            return
+        if self.flood_gate.seconds_since_last_event() < STEP_UP_QUIET_S:
+            return
+        rt.workers_per_file += 1
+        # Restart the quiet window so the next step needs another 10 minutes.
+        self.flood_gate.last_event_at = time.time()
+        await self.db.update_job(job_id, workers_per_file=rt.workers_per_file)
+        await self.emit_event(
+            "info",
+            f"No FloodWait for {STEP_UP_QUIET_S // 60:.0f} min; stepped workers/file back up to {rt.workers_per_file}",
+            job_id=job_id,
+        )
+
     async def _run_job(self, job_id: str, rt: JobRuntime) -> None:
         try:
             job = await self.db.get_job(job_id, include_parts=True)
@@ -465,6 +581,10 @@ class UploadCoordinator:
 
             if not job["started_at"]:
                 await self.db.update_job(job_id, started_at=time.time())
+
+            if job["mode"] == "download":
+                await self._run_download(job_id, rt)
+                return
 
             dry_run = bool(job["dry_run"])
 
@@ -581,56 +701,10 @@ class UploadCoordinator:
             stop_all = asyncio.Event()
 
             async def handle_flood(seconds: int, is_premium_wait: bool) -> None:
-                kind = "FLOOD_PREMIUM_WAIT" if is_premium_wait else "FLOOD_WAIT"
-                # FLOOD_PREMIUM_WAIT is Telegram's routine upload-speed throttle on
-                # non-Premium accounts: short, expected, and not a sign we're sending
-                # too many requests. Wait it out with a small margin and don't step down.
-                margin = 0.5 if is_premium_wait else 3.0
-                wait_s, is_new = self.flood_gate.trigger(seconds, kind, margin_s=margin)
-                if not is_new:
-                    return  # Same burst, already handled; the gate was just extended.
-                if is_premium_wait:
-                    rt.premium_wait_count += 1
-                    # Log the first, then every 25th, so the event feed isn't flooded.
-                    if rt.premium_wait_count == 1 or rt.premium_wait_count % 25 == 0:
-                        await self.emit_event(
-                            "flood",
-                            f"Telegram is throttling uploads (FLOOD_PREMIUM_WAIT {seconds}s, "
-                            f"{rt.premium_wait_count} so far). Normal without Premium.",
-                            job_id=job_id,
-                        )
-                    return
-                if rt.pause_event.is_set():  # don't overwrite a user's "paused"
-                    await self.db.update_job(job_id, status="flood_wait")
-                cfg = load_config()
-                stepped_msg = ""
-                if cfg.get("auto_stepdown_on_flood") and self.flood_gate.recent_count() >= 2 and rt.workers_per_file > 2:
-                    new_w = max(2, math.floor(rt.workers_per_file * 0.75))
-                    if new_w < rt.workers_per_file:
-                        rt.workers_per_file = new_w
-                        await self.db.update_job(job_id, workers_per_file=new_w)
-                        stepped_msg = f" (auto-stepped workers/file down to {new_w})"
-                await self.emit_event(
-                    "flood",
-                    f"Telegram {kind} ({seconds}s) — pausing all sockets for {wait_s:.0f}s{stepped_msg}",
-                    job_id=job_id,
-                )
+                await self._handle_flood(job_id, rt, seconds, is_premium_wait, "uploads")
 
             async def maybe_step_up() -> None:
-                """Undo an auto step-down one worker at a time after 10 quiet minutes."""
-                if rt.workers_per_file >= rt.target_workers:
-                    return
-                if self.flood_gate.seconds_since_last_event() < STEP_UP_QUIET_S:
-                    return
-                rt.workers_per_file += 1
-                # Restart the quiet window so the next step needs another 10 minutes.
-                self.flood_gate.last_event_at = time.time()
-                await self.db.update_job(job_id, workers_per_file=rt.workers_per_file)
-                await self.emit_event(
-                    "info",
-                    f"No FloodWait for {STEP_UP_QUIET_S // 60:.0f} min; stepped workers/file back up to {rt.workers_per_file}",
-                    job_id=job_id,
-                )
+                await self._maybe_step_up(job_id, rt)
 
             async def upload_single_part(part: dict[str, Any], force_fresh: bool = False) -> Any:
                 raw_part = await self.db.get_part_raw(part["id"])
@@ -907,6 +981,356 @@ class UploadCoordinator:
             await self._maybe_schedule_next()
             await self._push_snapshot()
 
+    # ------------------------------------------------------------------ downloads
+
+    async def create_download_job(self, req: CreateDownloadRequest) -> dict[str, Any]:
+        """Queue a download of the selected files (message ids) from one chat."""
+        if not self.tg.client or not self.tg.status()["authorized"]:
+            raise ValueError("Sign in to Telegram (Account & Auth) before downloading.")
+
+        dest = Path(req.dest_dir.strip()).expanduser()
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f"Can't use download folder {dest}: {exc}") from exc
+
+        ids = list(dict.fromkeys(req.message_ids))
+        msgs = await self.tg.get_documents(req.chat_id, ids)
+        if not msgs:
+            raise ValueError("None of the selected messages have a file any more (deleted or edited?).")
+
+        entries = []
+        for mid in ids:
+            m = msgs.get(mid)
+            if m is None:
+                continue
+            fname = safe_filename(m.file.name if m.file else None, f"file_{mid}")
+            entries.append((fname, mid, int(m.document.size)))
+        entries.sort(key=lambda e: (natural_sort_key(e[0]), e[1]))
+
+        taken: set[str] = set()
+        parts_to_add: list[dict[str, Any]] = []
+        already_on_disk: list[tuple[int, int]] = []  # (part_index, size)
+        for idx, (fname, mid, size) in enumerate(entries, start=1):
+            target = dest / fname
+            # A finished file with the same name and size is taken as already downloaded.
+            if (
+                fname.lower() not in taken
+                and target.is_file()
+                and target.stat().st_size == size
+                and not Path(str(target) + PART_SUFFIX).exists()
+            ):
+                already_on_disk.append((idx, size))
+            else:
+                target = unique_path(target, taken)
+            taken.add(target.name.lower())
+            parts_to_add.append(
+                {
+                    "part_index": idx,
+                    "file_path": str(target),
+                    "filename": target.name,
+                    "size_bytes": size,
+                    "total_chunks": download_chunks(size),
+                    "_message_id": mid,
+                }
+            )
+
+        chat_title = req.chat_title.strip() or req.chat_id
+        name = req.name.strip() or _guess_package_name([e[0] for e in entries]) or f"Download from {chat_title}"
+        job = await self.db.create_job(
+            {
+                "name": name[:200],
+                "mode": "download",
+                "source_path": str(dest),  # for downloads: the destination folder
+                "target_channel_id": req.chat_id,  # for downloads: the source chat
+                "target_channel_title": chat_title,
+                "caption_template": "",
+                "status": "queued",
+                "workers_per_file": req.workers_per_file,
+                "parallel_files": req.parallel_files,
+                "commit_cooldown_s": 3.0,
+                "compute_sha256": req.verify_sha256,
+                "post_manifest": False,
+                "cleanup_staging": False,
+                "dry_run": False,
+            }
+        )
+        await self.db.add_parts(job["id"], parts_to_add)
+        by_index = {p["part_index"]: p for p in await self.db.get_parts(job["id"])}
+        for p in parts_to_add:
+            await self.db.update_part(by_index[p["part_index"]]["id"], tg_message_id=p["_message_id"])
+        for idx, size in already_on_disk:
+            await self.db.update_part(by_index[idx]["id"], status="saved", uploaded_bytes=size, posted_at=time.time())
+        await self._refresh_job_uploaded_bytes(job["id"])
+
+        full_job = await self.db.get_job(job["id"])
+        assert full_job is not None
+        skipped = len(ids) - len(entries)
+        notes = []
+        if already_on_disk:
+            notes.append(f"{len(already_on_disk)} already on disk")
+        if skipped:
+            notes.append(f"{skipped} selected message(s) had no file")
+        await self.emit_event(
+            "info",
+            f"Queued download '{full_job['name']}': {len(entries)} file(s), {human_bytes(full_job['total_bytes'])} "
+            f"from {chat_title} to {dest}" + (f" ({'; '.join(notes)})" if notes else ""),
+            job_id=full_job["id"],
+        )
+        await self._maybe_schedule_next()
+        await self._push_snapshot()
+        return full_job
+
+    async def _run_download(self, job_id: str, rt: JobRuntime) -> None:
+        job = await self.db.get_job(job_id, include_parts=True)
+        assert job is not None
+        if not self.tg.client or not self.tg.status()["authorized"]:
+            raise RuntimeError("Telegram account is not signed in. Open Account & Auth first.")
+
+        chat = job["target_channel_id"]
+        pending = [p for p in job["parts"] if p["status"] != "saved"]
+        if pending:
+            await self._set_phase(job_id, rt, "running")
+            # Fresh messages give fresh file references and each file's data centre.
+            msgs = await self.tg.get_documents(chat, [int(p["tg_message_id"]) for p in pending])
+            await self._download_parts(job_id, rt, chat, pending, msgs)
+            if rt.cancel_event.is_set():
+                return
+
+        if job["compute_sha256"]:
+            await self._verify_download_checksums(job_id, rt)
+            if rt.cancel_event.is_set():
+                return
+
+        final = await self.db.get_job(job_id, include_parts=False)
+        assert final is not None
+        await self.db.update_job(
+            job_id,
+            status="completed",
+            uploaded_bytes=final["total_bytes"],
+            completed_at=time.time(),
+            error_message=None,
+        )
+        await self.emit_event(
+            "info",
+            f"Completed download '{job['name']}': {len(job['parts'])} file(s) in {job['source_path']}",
+            job_id=job_id,
+        )
+
+    async def _download_parts(
+        self,
+        job_id: str,
+        rt: JobRuntime,
+        chat: str,
+        pending: list[dict[str, Any]],
+        msgs: dict[int, Any],
+    ) -> None:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        for p in pending:
+            queue.put_nowait(p)
+        fatal_error: list[BaseException] = []
+        stop_all = asyncio.Event()
+        in_progress = 0
+
+        async def handle_flood(seconds: int, is_premium_wait: bool) -> None:
+            await self._handle_flood(job_id, rt, seconds, is_premium_wait, "downloads")
+
+        async def download_one(part: dict[str, Any]) -> None:
+            raw = await self.db.get_part_raw(part["id"])
+            assert raw is not None
+            mid = int(raw["tg_message_id"])
+            msg = msgs.get(mid)
+            if msg is None:
+                raise RuntimeError(f"Message #{mid} no longer has a file (deleted or edited?)")
+            doc = msg.document
+            size = int(doc.size)
+            total = download_chunks(size)
+            final_path = Path(raw["file_path"])
+            tmp_path = Path(str(final_path) + PART_SUFFIX)
+
+            # Resume only if the partial file is still there and the file is unchanged.
+            resumable = tmp_path.is_file() and int(raw["size_bytes"]) == size
+            bitset = bitset_from_hex(raw.get("completed_chunks_hex") if resumable else "", total)
+            done_bytes = _bytes_in_chunks(bitset, total, size)
+            await self.db.update_part(
+                part["id"],
+                status="downloading",
+                size_bytes=size,
+                total_chunks=total,
+                uploaded_bytes=done_bytes,
+                completed_chunks_hex=bitset_to_hex(bitset),
+                started_at=raw.get("started_at") or time.time(),
+                error_message=None,
+            )
+
+            location = {"loc": document_location(doc)}
+
+            async def refresh_location() -> None:
+                fresh = await self.tg.get_documents(chat, [mid])
+                if mid not in fresh:
+                    raise RuntimeError(f"Message #{mid} was deleted during the download")
+                location["loc"] = document_location(fresh[mid].document)
+
+            part_meter = SpeedMeter(window_s=3.0)
+            rt.part_speeds[part["part_index"]] = part_meter
+            chunks_since_flush = 0
+            bytes_done = done_bytes
+
+            async def on_chunk(chunk_idx: int, nbytes: int) -> None:
+                nonlocal chunks_since_flush, bytes_done
+                bytes_done = min(size, bytes_done + nbytes)
+                self.global_meter.record(nbytes)
+                part_meter.record(nbytes)
+                chunks_since_flush += 1
+                if chunks_since_flush >= 16 or bytes_done >= size:
+                    chunks_since_flush = 0
+                    await self.db.update_part(
+                        part["id"], uploaded_bytes=bytes_done, completed_chunks_hex=bitset_to_hex(bitset)
+                    )
+                    await self._refresh_job_uploaded_bytes(job_id)
+
+            try:
+                await download_file_parallel(
+                    pool=self._get_download_pool(int(doc.dc_id)),
+                    part_path=tmp_path,
+                    size=size,
+                    get_location=lambda: location["loc"],
+                    refresh_location=refresh_location,
+                    completed_bitset=bitset,
+                    total_chunks=total,
+                    workers_getter=lambda: rt.workers_per_file,
+                    pause_event=rt.pause_event,
+                    cancel_event=rt.cancel_event,
+                    flood_gate=self.flood_gate,
+                    on_chunk_downloaded=on_chunk,
+                    on_flood_wait=handle_flood,
+                )
+            finally:
+                rt.part_speeds.pop(part["part_index"], None)
+                # Keep the resume point even if we stopped mid-file.
+                await self.db.update_part(part["id"], completed_chunks_hex=bitset_to_hex(bitset))
+
+            # Never overwrite a file that appeared at the destination meanwhile.
+            if final_path.exists():
+                final_path = unique_path(final_path)
+            await asyncio.to_thread(os.replace, tmp_path, final_path)
+            await self.db.update_part(
+                part["id"],
+                status="saved",
+                file_path=str(final_path),
+                filename=final_path.name,
+                uploaded_bytes=size,
+                posted_at=time.time(),
+            )
+            await self._refresh_job_uploaded_bytes(job_id)
+            if not self.flood_gate.is_active and rt.pause_event.is_set() and not rt.cancel_event.is_set():
+                await self.db.update_job(job_id, status="running")
+            await self.emit_event("info", f"Saved {final_path.name} ({human_bytes(size)})", job_id=job_id)
+
+        async def worker(slot_id: int) -> None:
+            nonlocal in_progress
+            while not stop_all.is_set() and not rt.cancel_event.is_set():
+                # Same live parallel-files cap as uploads: count files actually in progress.
+                if in_progress >= rt.parallel_files:
+                    await asyncio.sleep(0.25)
+                    if queue.empty():
+                        return
+                    continue
+                await rt.pause_event.wait()
+                await self.flood_gate.wait_if_needed(rt.cancel_event)
+                if in_progress >= rt.parallel_files:
+                    continue
+                try:
+                    part = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                in_progress += 1
+                try:
+                    await self._maybe_step_up(job_id, rt)
+                    await download_one(part)
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    await self.db.update_part(part["id"], status="failed", error_message=str(exc))
+                    fatal_error.append(exc)
+                    stop_all.set()
+                    return
+                finally:
+                    in_progress -= 1
+
+        tasks = [asyncio.create_task(worker(i)) for i in range(max(6, rt.parallel_files))]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+        if rt.cancel_event.is_set():
+            return
+        if fatal_error:
+            raise fatal_error[0]
+
+    async def _verify_download_checksums(self, job_id: str, rt: JobRuntime) -> None:
+        """If a .sha256 file was among the downloads, check the other files against it."""
+        job = await self.db.get_job(job_id, include_parts=True)
+        assert job is not None
+        saved = [p for p in job["parts"] if p["status"] == "saved"]
+        sum_files = [p for p in saved if p["filename"].lower().endswith((".sha256", ".sha256sum"))]
+        if not sum_files:
+            await self.emit_event(
+                "info", "No .sha256 file in this download, so checksums weren't checked.", job_id=job_id
+            )
+            return
+
+        expected: dict[str, str] = {}
+        for sf in sum_files:
+            path = Path(sf["file_path"])
+            if path.stat().st_size > 5 * 1024 * 1024:
+                continue  # not a checksum list
+            text = await asyncio.to_thread(path.read_text, "utf-8", "replace")
+            expected.update(parse_sha256_file(text))
+        targets = [p for p in saved if p["filename"] in expected]
+        if not targets:
+            await self.emit_event(
+                "warn", "Found a .sha256 file, but none of the downloaded files are listed in it.", job_id=job_id
+            )
+            return
+
+        await self._set_phase(job_id, rt, "hashing")
+        await self.emit_event("info", f"Checking SHA-256 of {len(targets)} file(s)...", job_id=job_id)
+        bad: list[str] = []
+        for p in targets:
+            await rt.pause_event.wait()
+            if rt.cancel_event.is_set():
+                return
+            final_path = Path(p["file_path"])
+            digest = await compute_sha256(final_path, rt.cancel_event, rt.pause_event)
+            await self.db.update_part(p["id"], sha256=digest)
+            if digest != expected[p["filename"]]:
+                bad.append(p["filename"])
+                # Move the bad copy back to .tfpart with no chunks done, so Resume
+                # downloads it again under the same name instead of keeping it.
+                tmp_path = Path(str(final_path) + PART_SUFFIX)
+                try:
+                    await asyncio.to_thread(os.replace, final_path, tmp_path)
+                except OSError:
+                    pass
+                await self.db.update_part(
+                    p["id"],
+                    status="failed",
+                    uploaded_bytes=0,
+                    completed_chunks_hex="",
+                    error_message="Checksum mismatch: file is corrupt",
+                )
+        await self._refresh_job_uploaded_bytes(job_id)
+        if bad:
+            raise RuntimeError(
+                f"Checksum mismatch in {len(bad)} file(s): {', '.join(bad[:3])}. Press Resume to download them again."
+            )
+        await self.emit_event(
+            "info", f"All {len(targets)} file(s) match the .sha256 checksums.", job_id=job_id
+        )
+
     async def _simulate_upload(
         self,
         rt: JobRuntime,
@@ -1064,9 +1488,11 @@ class UploadCoordinator:
             rt = self._runtimes[self._active_job_id]
             if rt.sim_active_sockets > 0:
                 return rt.sim_active_sockets, max(rt.sim_active_sockets, rt.workers_per_file * rt.parallel_files)
-        if self._pool:
-            return self._pool.active_sockets, self._pool.connected_sockets
-        return 0, 0
+        pools = ([self._pool] if self._pool else []) + list(self._download_pools.values())
+        return (
+            sum(p.active_sockets for p in pools),
+            sum(p.connected_sockets for p in pools),
+        )
 
     async def build_snapshot(self, selected_job_id: str | None = None) -> dict[str, Any]:
         jobs = await self.db.list_jobs()
@@ -1140,6 +1566,27 @@ class UploadCoordinator:
                 return
             except Exception:
                 pass
+
+
+def _bytes_in_chunks(bitset: bytearray, total_chunks: int, size: int) -> int:
+    """Bytes covered by the finished chunks (the last chunk is usually short)."""
+    from .downloader import DOWNLOAD_CHUNK
+
+    count = bitset_count(bitset)
+    if count == 0:
+        return 0
+    last_size = size - (total_chunks - 1) * DOWNLOAD_CHUNK
+    last_done = bool(bitset[(total_chunks - 1) >> 3] & (1 << ((total_chunks - 1) & 7)))
+    return (count - 1) * DOWNLOAD_CHUNK + last_size if last_done else count * DOWNLOAD_CHUNK
+
+
+_VOLUME_SUFFIX = re.compile(r"(\.(7z|zip|rar)\.\d{2,4}|\.part\d+\.rar|\.(7z|zip|rar)|\.sha256)$", re.IGNORECASE)
+
+
+def _guess_package_name(filenames: list[str]) -> str:
+    """'Pack.7z.001', 'Pack.7z.002', 'Pack.sha256' -> 'Pack'. Empty if the files don't share one name."""
+    stems = {_VOLUME_SUFFIX.sub("", f) for f in filenames if f}
+    return stems.pop() if len(stems) == 1 else ""
 
 
 def build_sha256_file(parts: list[dict[str, Any]]) -> str:

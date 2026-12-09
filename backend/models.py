@@ -22,6 +22,8 @@ PartStatus = Literal[
     "staged",
     "committing",
     "posted",
+    "downloading",  # download jobs
+    "saved",        # download jobs: file complete on disk
     "failed",
     "cancelled",
 ]
@@ -70,6 +72,17 @@ class CreateJobRequest(BaseModel):
     post_manifest: bool = True
     cleanup_staging: bool = False
     dry_run: bool = False
+
+
+class CreateDownloadRequest(BaseModel):
+    chat_id: str = Field(..., min_length=1)
+    chat_title: str = ""
+    message_ids: list[int] = Field(..., min_length=1, max_length=1000)
+    dest_dir: str = Field(..., min_length=1)
+    name: str = Field(default="", max_length=200)
+    workers_per_file: int = Field(default=8, ge=1, le=20)
+    parallel_files: int = Field(default=2, ge=1, le=6)
+    verify_sha256: bool = True
 
 
 class TuneJobRequest(BaseModel):

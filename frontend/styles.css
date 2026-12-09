@@ -1257,3 +1257,40 @@ input[type="range"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Download drawer ---------- */
+.dl-table {
+  max-height: 340px;
+  overflow-y: auto;
+}
+.dl-row {
+  display: grid;
+  grid-template-columns: 22px 1fr 96px 92px;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(130, 146, 164, 0.08);
+}
+.dl-row:hover {
+  background: var(--bg-hover);
+}
+.dl-row--selected {
+  background: rgba(90, 169, 230, 0.10);
+}
+.dl-row .dl-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-row .dl-caption {
+  grid-column: 2 / -1;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

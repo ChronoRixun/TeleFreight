@@ -5,7 +5,7 @@ from typing import Any
 
 from telethon import TelegramClient, errors
 from telethon.crypto import aes as tg_aes
-from telethon.tl.types import Channel, Chat
+from telethon.tl.types import Channel, Chat, InputMessagesFilterDocument, User
 
 from .config import FREE_MAX_BYTES, PREMIUM_MAX_BYTES, SESSION_PATH, load_config, save_config
 
@@ -20,6 +20,7 @@ class TelegramManager:
         self._pending_code_hash: str | None = None
         self._awaiting_2fa: bool = False
         self._channels_cache: list[dict[str, Any]] = []
+        self._source_chats_cache: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
 
     @property
@@ -166,6 +167,7 @@ class TelegramManager:
             self.client = None
             self._me = None
             self._channels_cache = []
+            self._source_chats_cache = []
             self._pending_code_hash = None
             self._awaiting_2fa = False
             return self.status()
@@ -219,6 +221,89 @@ class TelegramManager:
 
         self._channels_cache = channels
         return channels
+
+    async def list_source_chats(self, refresh: bool = False, limit: int = 400) -> list[dict[str, Any]]:
+        """Chats you can download from: Saved Messages, DMs, bots, groups and channels."""
+        if not self.client or not self._me:
+            return []
+        if self._source_chats_cache and not refresh:
+            return self._source_chats_cache
+
+        chats: list[dict[str, Any]] = [
+            {"id": "me", "title": "Saved Messages", "username": getattr(self._me, "username", None) or "", "kind": "saved"}
+        ]
+        async for dialog in self.client.iter_dialogs(limit=limit):
+            ent = dialog.entity
+            if isinstance(ent, User):
+                if ent.is_self:
+                    continue
+                kind = "bot" if ent.bot else "dm"
+            elif isinstance(ent, Channel):
+                kind = "supergroup" if getattr(ent, "megagroup", False) else "channel"
+            elif isinstance(ent, Chat):
+                kind = "group"
+            else:
+                continue
+            chats.append(
+                {
+                    "id": str(dialog.id),
+                    "title": dialog.name or str(dialog.id),
+                    "username": getattr(ent, "username", None) or "",
+                    "kind": kind,
+                }
+            )
+        self._source_chats_cache = chats
+        return chats
+
+    async def list_files(
+        self, chat: str, offset_id: int = 0, limit: int = 50, search: str = ""
+    ) -> dict[str, Any]:
+        """Files (documents) posted in a chat, newest first, `limit` at a time.
+        Pass the returned `next_offset_id` to get the next page."""
+        assert self.client is not None, "Telegram client not connected"
+        entity = await self.resolve_target(chat)
+        files: list[dict[str, Any]] = []
+        last_id = 0
+        async for msg in self.client.iter_messages(
+            entity,
+            limit=limit,
+            offset_id=offset_id,
+            search=search or None,
+            filter=InputMessagesFilterDocument,
+        ):
+            last_id = msg.id
+            doc = msg.document
+            if doc is None or not msg.file:
+                continue
+            files.append(
+                {
+                    "message_id": msg.id,
+                    "filename": msg.file.name or f"file_{msg.id}{msg.file.ext or ''}",
+                    "size_bytes": int(doc.size),
+                    "date": msg.date.timestamp() if msg.date else None,
+                    "caption": (msg.message or "")[:300],
+                    "mime_type": doc.mime_type or "",
+                    "dc_id": doc.dc_id,
+                }
+            )
+        return {
+            "files": files,
+            # A short page means we reached the oldest file.
+            "next_offset_id": last_id if last_id and len(files) >= limit else None,
+        }
+
+    async def get_documents(self, chat: str, message_ids: list[int]) -> dict[int, Any]:
+        """{message_id: message} for the given ids; missing/deleted messages are left out."""
+        assert self.client is not None, "Telegram client not connected"
+        entity = await self.resolve_target(chat)
+        out: dict[int, Any] = {}
+        for i in range(0, len(message_ids), 100):
+            batch = message_ids[i:i + 100]
+            msgs = await self.client.get_messages(entity, ids=batch)
+            for msg in msgs or []:
+                if msg is not None and getattr(msg, "document", None) is not None:
+                    out[msg.id] = msg
+        return out
 
     async def resolve_target(self, target: str) -> Any:
         assert self.client is not None, "Telegram client not connected"

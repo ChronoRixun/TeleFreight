@@ -10,6 +10,9 @@ import aiosqlite
 from .config import DB_PATH
 
 
+FINISHED_PART_STATUSES = ("posted", "saved")
+
+
 def bitset_create(total_chunks: int) -> bytearray:
     return bytearray((total_chunks + 7) // 8)
 
@@ -136,7 +139,7 @@ class Database:
         await self._conn.execute(
             """
             UPDATE parts SET status = 'queued'
-            WHERE status IN ('uploading', 'committing', 'staged')
+            WHERE status IN ('uploading', 'committing', 'staged', 'downloading')
             """
         )
         await self._conn.commit()
@@ -255,7 +258,8 @@ class Database:
         if include_parts:
             job["parts"] = await self.get_parts(job_id)
             job["parts_total"] = len(job["parts"])
-            job["parts_posted"] = sum(1 for p in job["parts"] if p["status"] == "posted")
+            # "posted" (upload done) and "saved" (download done) both count as finished parts
+            job["parts_posted"] = sum(1 for p in job["parts"] if p["status"] in FINISHED_PART_STATUSES)
             job["parts_staged"] = sum(1 for p in job["parts"] if p["status"] == "staged")
         return job
 
@@ -290,9 +294,9 @@ class Database:
                 """
                 SELECT
                     COUNT(*) AS total,
-                    SUM(CASE WHEN status = 'posted' THEN 1 ELSE 0 END) AS posted,
+                    SUM(CASE WHEN status IN ('posted', 'saved') THEN 1 ELSE 0 END) AS posted,
                     SUM(CASE WHEN status = 'staged' THEN 1 ELSE 0 END) AS staged,
-                    SUM(CASE WHEN status = 'uploading' THEN 1 ELSE 0 END) AS uploading,
+                    SUM(CASE WHEN status IN ('uploading', 'downloading') THEN 1 ELSE 0 END) AS uploading,
                     SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
                 FROM parts WHERE job_id = ?
                 """,
