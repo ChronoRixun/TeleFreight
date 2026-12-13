@@ -1427,3 +1427,27 @@ input[type="range"] {
   padding-top: 8px;
   border-top: 1px solid rgba(130, 146, 164, 0.15);
 }
+
+/* ---------- Stable bundles ---------- */
+.bundle-panel {
+  background: var(--bg-bay);
+  border: 1px solid var(--bulkhead-hi);
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 18px;
+}
+.bundle-panel h3 { margin: 0 0 4px; }
+.rel-section-title { margin: 6px 0 10px; }
+.bun-row {
+  display: grid;
+  grid-template-columns: 150px 170px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid rgba(130, 146, 164, 0.15);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.bun-name { font-family: var(--font-mono); font-weight: 600; color: var(--ink-primary); }
+.bun-info { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; }
+.bun-info--error { color: var(--signal-crimson); }

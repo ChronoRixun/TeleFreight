@@ -163,6 +163,21 @@ CREATE TABLE IF NOT EXISTS release_history (
     updated_at REAL NOT NULL,
     UNIQUE(repo_id, release_id)
 );
+
+-- Stable bundles: each time a dated bundle folder was queued for posting.
+CREATE TABLE IF NOT EXISTS bundle_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder_name TEXT NOT NULL,
+    folder_path TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'post',   -- post | dry_run | test (only 'post' counts as handled)
+    job_id TEXT,
+    channel_id TEXT NOT NULL DEFAULT '',
+    channel_title TEXT NOT NULL DEFAULT '',
+    ready_mtime REAL,                    -- the marker file's time when queued (spots rebuilds)
+    header_msg_id INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bundle_posts_folder ON bundle_posts(folder_name);
 """
 
 

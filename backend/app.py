@@ -14,11 +14,13 @@ from .config import BASE_DIR, load_config, save_config, setup_logging
 from .coordinator import UploadCoordinator
 from .db import Database
 from .github import GitHubError
+from .bundles import BundleWatcher
 from .releases import ReleaseManager
 from .models import (
     AuthCredentialsRequest,
     AuthStartRequest,
     AuthVerifyRequest,
+    BundlePostRequest,
     CreateDownloadRequest,
     CreateJobRequest,
     ImportReleaseRelayRequest,
@@ -40,6 +42,7 @@ db = Database()
 tg = TelegramManager()
 coordinator = UploadCoordinator(db, tg)
 releases = ReleaseManager(db, coordinator)
+bundles = BundleWatcher(db, coordinator)
 
 
 @asynccontextmanager
@@ -49,7 +52,9 @@ async def lifespan(_app: FastAPI):
     await tg.startup()
     await coordinator.start()
     await releases.start()
+    await bundles.start()
     yield
+    await bundles.stop()
     await releases.stop()
     await coordinator.stop()
     await tg.shutdown()
@@ -111,6 +116,8 @@ async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     await coordinator.emit_event("info", f"Updated settings: {', '.join(updates.keys())}")
     if any(k.startswith("release_") or k == "github_token" for k in updates):
         releases.wake()  # apply new watcher settings right away
+    if any(k.startswith("bundle_") for k in updates):
+        bundles.wake()
     return await get_settings()
 
 
@@ -308,6 +315,24 @@ async def releases_link_post(req: ReleaseLinkPostRequest) -> dict[str, Any]:
         return {"job": job}
     except (ValueError, GitHubError) as exc:
         raise _release_error(exc)
+
+
+@app.get("/api/bundles")
+async def bundles_overview() -> dict[str, Any]:
+    return {"settings": bundles.settings(), "folders": await bundles.folders()}
+
+
+@app.post("/api/bundles/post")
+async def bundles_post(req: BundlePostRequest) -> dict[str, Any]:
+    try:
+        return {"job": await bundles.post(req.folder, req.mode)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/bundles/scan")
+async def bundles_scan() -> dict[str, Any]:
+    return {"queued": await bundles.scan()}
 
 
 @app.post("/api/releases/import")

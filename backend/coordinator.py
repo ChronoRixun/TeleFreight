@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import io
 import json
 import logging
@@ -24,6 +25,7 @@ from .db import (
     bitset_from_hex,
     bitset_to_hex,
 )
+from .bundles import bundle_display_names, bundle_file_wanted, parse_bundle_sums, select_bundle_files
 from .downloader import (
     PART_SUFFIX,
     document_location,
@@ -684,6 +686,13 @@ class UploadCoordinator:
                 job = await self.db.get_job(job_id, include_parts=True)
                 assert job is not None
 
+            # Step 1c: Bundle jobs check every file in the bundle folder against its
+            # SHA256SUMS.txt and read the announcement, before anything is posted.
+            if job["mode"] == "bundle" and not job["parts"]:
+                await self._prepare_bundle(job_id, rt)
+                job = await self.db.get_job(job_id, include_parts=True)
+                assert job is not None
+
             # Step 2: Optional SHA-256 hashing pass
             if job["compute_sha256"]:
                 need_hash = [p for p in job["parts"] if not p.get("sha256")]
@@ -713,7 +722,7 @@ class UploadCoordinator:
                 target_entity = await self.tg.resolve_target(job["target_channel_id"])
                 pool = self._get_pool()
 
-            if job["mode"] == "release":
+            if job["mode"] in ("release", "bundle"):
                 # The announcement goes first, so the files appear under it.
                 await self._post_release_header(job_id, job, target_entity, dry_run)
 
@@ -921,6 +930,8 @@ class UploadCoordinator:
 
                     if job["mode"] == "release":
                         caption = _release_caption(job, part)
+                    elif job["mode"] == "bundle":
+                        caption = _bundle_caption(job, part)
                     else:
                         caption = _format_caption(
                             template=job["caption_template"],
@@ -934,7 +945,7 @@ class UploadCoordinator:
                         )
 
                     msg_id = await self._commit_part_with_retry(
-                        parse_mode="html" if job["mode"] == "release" else None,
+                        parse_mode="html" if job["mode"] in ("release", "bundle") else None,
                         job_id=job_id,
                         part=part,
                         input_handle=input_handle,
@@ -1592,8 +1603,17 @@ class UploadCoordinator:
         await self.emit_event("info", f"Downloaded {len(assets_meta)} file(s) of {slug} {tag}{note}.", job_id=job_id)
 
     async def _post_release_header(self, job_id: str, job: dict[str, Any], target_entity: Any, dry_run: bool) -> None:
+        """Post the announcement that goes above a release's or bundle's files, once.
+        Releases: GitHub notes as HTML. Bundles: README.telegram.txt as plain text,
+        exactly as written (no formatting is read from it)."""
         meta = json.loads(job.get("meta") or "{}")
-        if not meta.get("post_notes") or meta.get("header_msg_id") or not meta.get("header_html"):
+        if job["mode"] == "bundle":
+            text, parse_mode, wanted, preview = meta.get("announcement"), None, True, True
+            label = f"stable bundle {meta.get('bundle_name')}"
+        else:
+            text, parse_mode, wanted, preview = meta.get("header_html"), "html", meta.get("post_notes"), False
+            label = f"{meta.get('repo_slug')} {meta.get('tag')}"
+        if not wanted or meta.get("header_msg_id") or not text:
             return
         if dry_run:
             msg_id = 5000
@@ -1602,7 +1622,7 @@ class UploadCoordinator:
             for attempt in range(1, 6):
                 try:
                     msg = await self.tg.client.send_message(
-                        target_entity, meta["header_html"], parse_mode="html", link_preview=False
+                        target_entity, text, parse_mode=parse_mode, link_preview=preview
                     )
                     msg_id = int(msg.id)
                     break
@@ -1620,9 +1640,143 @@ class UploadCoordinator:
                 (msg_id, time.time(), meta["history_id"]),
             )
             await self.db.conn.commit()
+        if meta.get("post_id"):
+            await self.db.conn.execute("UPDATE bundle_posts SET header_msg_id = ? WHERE id = ?", (msg_id, meta["post_id"]))
+            await self.db.conn.commit()
         tag_note = "[DRY RUN] " if dry_run else ""
+        await self.emit_event("info", f"{tag_note}Posted the announcement for {label} -> msg #{msg_id}", job_id=job_id)
+
+    # ------------------------------------------------------------------ stable bundles
+
+    async def create_bundle_job(
+        self, folder: Path, channel_id: str, channel_title: str, post_id: int | None = None,
+        dry_run: bool = False, test: bool = False,
+    ) -> dict[str, Any]:
+        """Queue a job that posts one dated bundle folder: README.telegram.txt as the
+        announcement, then the bundle's files. The folder's files are never changed."""
+        cfg = load_config()
+        meta = {
+            "bundle_name": folder.name,
+            "post_id": post_id,
+            "test": test,
+            "marker": cfg.get("bundle_marker") or "READY",
+            "include": cfg.get("bundle_include", "*.zip"),
+            "exclude": cfg.get("bundle_exclude", "*-source-*"),
+            "readme_as_file": bool(cfg.get("bundle_readme_as_file")),
+        }
+        job = await self.db.create_job(
+            {
+                "name": f"Stable bundle {folder.name}" + (" (test)" if test else ""),
+                "mode": "bundle",
+                "source_path": str(folder),
+                "target_channel_id": channel_id,
+                "target_channel_title": channel_title or channel_id,
+                "caption_template": "",
+                "status": "queued",
+                "total_bytes": 0,
+                "workers_per_file": int(cfg.get("default_workers_per_file", 8)),
+                "parallel_files": int(cfg.get("default_parallel_files", 2)),
+                "commit_cooldown_s": float(cfg.get("commit_cooldown_s", 3.0)),
+                "compute_sha256": False,  # checked against the bundle's own SHA256SUMS.txt instead
+                "post_manifest": bool(cfg.get("bundle_post_manifest")),
+                "cleanup_staging": False,  # never touch the bundle's files
+                "dry_run": dry_run,
+                "meta": json.dumps(meta),
+            }
+        )
+        note = "[DRY RUN] " if dry_run else ("[TEST] " if test else "")
         await self.emit_event(
-            "info", f"{tag_note}Posted the announcement for {meta['repo_slug']} {meta['tag']} -> msg #{msg_id}", job_id=job_id
+            "info", f"{note}Queued stable bundle {folder.name} -> {channel_title or channel_id}", job_id=job["id"]
+        )
+        await self._maybe_schedule_next()
+        await self._push_snapshot()
+        full = await self.db.get_job(job["id"])
+        assert full is not None
+        return full
+
+    async def _prepare_bundle(self, job_id: str, rt: JobRuntime) -> None:
+        """Read the announcement and check every bundle file against SHA256SUMS.txt.
+        Anything wrong stops the job here, before a single message is posted."""
+        job = await self.db.get_job(job_id, include_parts=False)
+        assert job is not None
+        meta = json.loads(job["meta"] or "{}")
+        folder = Path(job["source_path"])
+        if not folder.is_dir():
+            raise RuntimeError(f"The bundle folder {folder} no longer exists.")
+
+        readme = folder / "README.telegram.txt"
+        if not readme.is_file():
+            raise RuntimeError(
+                f"{folder.name} has no README.telegram.txt (the announcement text). "
+                "Nothing was posted; add it and press Resume."
+            )
+        text = (await asyncio.to_thread(readme.read_text, "utf-8-sig")).strip()
+        length = len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 units
+        if not text:
+            raise RuntimeError("README.telegram.txt is empty. Nothing was posted.")
+        if length > 4096:
+            raise RuntimeError(
+                f"README.telegram.txt is {length} characters; Telegram allows 4096 in one message. "
+                "Shorten it and press Resume. Nothing was posted."
+            )
+
+        sums_path = folder / "SHA256SUMS.txt"
+        if not sums_path.is_file():
+            raise RuntimeError(f"{folder.name} has no SHA256SUMS.txt to check the files against. Nothing was posted.")
+        sums = parse_bundle_sums(await asyncio.to_thread(sums_path.read_text, "utf-8-sig"))
+
+        files = select_bundle_files(folder, meta["include"], meta["exclude"], meta["marker"])
+        if not files:
+            raise RuntimeError(
+                f"No files in {folder.name} match '{meta['include']}' (skipping '{meta['exclude']}'). Nothing was posted."
+            )
+        # Files the checksum list promises (and our patterns want) must all be there.
+        wanted = {rel for rel in sums if bundle_file_wanted(rel, meta["include"], meta["exclude"])}
+        present = {rel.lower() for rel, _ in files}
+        missing = sorted(wanted - present)
+        if missing:
+            raise RuntimeError(f"SHA256SUMS.txt lists files that aren't in the folder: {', '.join(missing[:3])}. Nothing was posted.")
+
+        await self._set_phase(job_id, rt, "hashing")
+        total = sum(p.stat().st_size for _, p in files)
+        done = 0
+        digests: dict[str, str] = {}
+        for rel, path in files:
+            await rt.pause_event.wait()
+            if rt.cancel_event.is_set():
+                raise asyncio.CancelledError()
+            expected = sums.get(rel.lower())
+            if expected is None:
+                raise RuntimeError(f"{rel} isn't listed in SHA256SUMS.txt, so it can't be checked. Nothing was posted.")
+            rt.split_line = rel
+            digest = await compute_sha256(path, rt.cancel_event, rt.pause_event)
+            if digest != expected:
+                raise RuntimeError(
+                    f"{rel} doesn't match SHA256SUMS.txt (got {digest[:16]}…, expected {expected[:16]}…). Nothing was posted."
+                )
+            digests[rel] = digest
+            done += path.stat().st_size
+            rt.split_pct = int(done * 100 / max(1, total))
+
+        names = bundle_display_names([rel for rel, _ in files])
+        parts_to_add = []
+        for rel, path in files:
+            sz = path.stat().st_size
+            parts_to_add.append({"part_index": len(parts_to_add) + 1, "file_path": str(path),
+                                 "filename": names[rel], "size_bytes": sz, "total_chunks": calc_total_chunks(sz)})
+        if meta.get("readme_as_file") and (folder / "README.txt").is_file():
+            p = folder / "README.txt"
+            parts_to_add.append({"part_index": len(parts_to_add) + 1, "file_path": str(p), "filename": "README.txt",
+                                 "size_bytes": p.stat().st_size, "total_chunks": calc_total_chunks(p.stat().st_size)})
+
+        meta["announcement"] = text
+        await self.db.update_job(job_id, meta=json.dumps(meta))
+        await self.db.add_parts(job_id, parts_to_add)
+        by_name = {p["filename"]: p for p in await self.db.get_parts(job_id)}
+        for rel, digest in digests.items():
+            await self.db.update_part(by_name[names[rel]]["id"], sha256=digest)
+        await self.emit_event(
+            "info", f"Stable bundle {folder.name}: all {len(files)} file(s) match SHA256SUMS.txt; posting.", job_id=job_id
         )
 
     async def _extract_downloads(self, job_id: str, rt: JobRuntime) -> None:
@@ -1964,6 +2118,17 @@ class UploadCoordinator:
                 return
             except Exception:
                 pass
+
+
+def _bundle_caption(job: dict[str, Any], part: dict[str, Any]) -> str:
+    """Caption for one file of a stable bundle: bundle name, file, size, SHA-256."""
+    meta = json.loads(job.get("meta") or "{}")
+    sha = part.get("sha256") or ""
+    sha_line = f"\nSHA-256: <code>{sha}</code>" if sha else ""
+    return (
+        f"📦 <b>Paquete estable / Stable bundle · {html.escape(meta.get('bundle_name', ''))}</b>\n"
+        f"<code>{html.escape(part['filename'])}</code> ({human_bytes(part['size_bytes'])}){sha_line}"
+    )[:1024]
 
 
 def _pick_assets(

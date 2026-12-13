@@ -78,6 +78,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "release_default_channel_id": "",
     "release_default_channel_title": "",
     "release_max_notes_chars": 2800,
+    # Stable bundles (watch a folder of dated bundles and post each new one)
+    "bundle_watch_enabled": False,  # off until the user switches it on
+    "bundle_watch_dir": "",
+    "bundle_channel_id": "",
+    "bundle_channel_title": "",
+    "bundle_test_channel_id": "",
+    "bundle_test_channel_title": "",
+    "bundle_marker": "READY",
+    "bundle_include": "*.zip",
+    "bundle_exclude": "*-source-*",
+    "bundle_readme_as_file": False,
+    "bundle_post_manifest": False,
 }
 
 

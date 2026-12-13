@@ -22,6 +22,7 @@
     },
     view: "transfers",
     rel: { repos: [], status: null, editingId: null, channels: [], exploring: null, link: null },
+    bun: null,
   };
 
   // Translations (frontend/i18n.js). Named tr/trn because `t` is used for telemetry below.
@@ -319,6 +320,7 @@
       case "hashing": return "badge--amber";
       case "seen":
       case "skipped":
+      case "waiting":
       case "new": return "badge--neutral";
       case "flood_wait":
       case "failed": return "badge--crimson";
@@ -358,6 +360,8 @@
           ? `<span class="badge badge--teal">${escHtml(tr("tag.dl"))}</span> `
           : j.mode === "release"
           ? `<span class="badge badge--amber">${escHtml(tr("tag.rel"))}</span> `
+          : j.mode === "bundle"
+          ? `<span class="badge badge--teal">${escHtml(tr("tag.bundle"))}</span> `
           : "";
         const chat = j.target_channel_title || j.target_channel_id;
         const counts = { done: j.parts_posted || 0, total: j.parts_total || 0 };
@@ -524,7 +528,8 @@
     const fact = (labelKey, value) =>
       `<span>${escHtml(tr(labelKey))} <strong style="color:var(--ink-primary)">${escHtml(value)}</strong></span>`;
     const modeText = tr(
-      isDownload(job) ? "job.modeDownload" : job.mode === "release" ? "job.modeRelease" : job.mode === "autosplit" ? "job.modeAutosplit" : "job.modePresplit"
+      isDownload(job) ? "job.modeDownload" : job.mode === "release" ? "job.modeRelease" : job.mode === "bundle" ? "job.modeBundle"
+        : job.mode === "autosplit" ? "job.modeAutosplit" : "job.modePresplit"
     );
     const shaText = job.compute_sha256 ? tr(isDownload(job) ? "job.verifySha" : "job.sha256") : tr("job.off");
     const extractText = job.extract ? tr(job.delete_after_extract ? "job.extractYesDelete" : "job.extractYes") : tr("job.off");
@@ -1184,6 +1189,7 @@
   }
 
   async function loadReleases() {
+    loadBundles();
     try {
       const res = await api("GET", "/api/releases");
       state.rel.repos = res.repos || [];
@@ -1475,6 +1481,133 @@
     }
   }
 
+  /* ---------- Stable bundles ---------- */
+  async function loadBundles() {
+    try {
+      const res = await api("GET", "/api/bundles");
+      state.bun = res;
+      renderBundles();
+    } catch (err) {
+      showRelNotice(err.message, false);
+    }
+  }
+
+  function renderBundles() {
+    const res = state.bun;
+    if (!res) return;
+    const s = res.settings || {};
+    const bits = [];
+    bits.push(tr(s.bundle_watch_enabled ? "bun.autoOn" : "bun.autoOff"));
+    bits.push(s.bundle_watch_dir ? (s.watch_dir_ok ? s.bundle_watch_dir : tr("bun.dirMissing", { dir: s.bundle_watch_dir })) : tr("bun.noDir"));
+    bits.push(tr("bun.postsTo", { channel: s.bundle_channel_title || s.bundle_channel_id || tr("rel.notSet") }));
+    $("bunStatusLine").textContent = bits.join(" · ");
+
+    const list = $("bunFolderList");
+    const folders = res.folders || [];
+    if (!s.watch_dir_ok) {
+      list.innerHTML = `<div class="muted small">${escHtml(tr("bun.setupHint"))}</div>`;
+      return;
+    }
+    if (!folders.length) {
+      list.innerHTML = `<div class="muted small">${escHtml(tr("bun.noFolders"))}</div>`;
+      return;
+    }
+    const stateText = (st) =>
+      ["waiting", "ready", "rebuilt"].includes(st) ? tr(`bunState.${st}`) : st === "completed" ? tr("bunState.posted") : statusLabel(st);
+    const stateClass = (st) =>
+      st === "completed" ? "badge--teal" : st === "failed" || st === "rebuilt" ? "badge--crimson" : st === "waiting" ? "badge--neutral" : "badge--amber";
+    const btn = (name, mode, key, style) =>
+      `<button class="btn ${style} btn--xs" type="button" data-bun="${escHtml(name)}" data-mode="${mode}">${escHtml(tr(key))}</button>`;
+
+    list.innerHTML = folders
+      .map((f) => {
+        let info = "";
+        if (f.state === "waiting") info = tr("bun.infoWaiting");
+        else if (f.error && f.state === "failed") info = f.error;
+        else if (f.header_msg_id) info = tr("bun.infoPosted", { id: f.header_msg_id, time: fmtClock(f.posted_at) });
+        if (f.last_test) info += `${info ? " · " : ""}${tr(f.last_test.kind === "test" ? "bun.lastTest" : "bun.lastDry", { status: statusLabel(f.last_test.status) })}`;
+        const actions = [];
+        if (f.ready) {
+          if (f.state === "ready") actions.push(btn(f.name, "post", "bun.postNow", "btn--primary"));
+          else if (["completed", "rebuilt", "failed", "cancelled"].includes(f.state)) actions.push(btn(f.name, "post", "bun.postAgain", "btn--secondary"));
+          actions.push(btn(f.name, "test", "bun.test", "btn--ghost"));
+          actions.push(btn(f.name, "dry_run", "relEx.dryRun", "btn--ghost"));
+        }
+        return `
+          <div class="bun-row">
+            <span class="bun-name">${escHtml(f.name)}</span>
+            <span><span class="badge ${stateClass(f.state)}">${escHtml(stateText(f.state))}</span></span>
+            <span class="bun-info ${f.state === "failed" ? "bun-info--error" : ""}" title="${escHtml(info)}">${escHtml(info)}</span>
+            <span class="rel-ex-actions">${actions.join("")}</span>
+          </div>`;
+      })
+      .join("");
+    list.querySelectorAll("[data-bun]").forEach((b) => {
+      b.onclick = () => bundleAction(b.dataset.bun, b.dataset.mode);
+    });
+  }
+
+  async function bundleAction(name, mode) {
+    const s = state.bun?.settings || {};
+    if (mode === "post") {
+      const channel = s.bundle_channel_title || s.bundle_channel_id || "?";
+      if (!confirm(tr("bun.confirmPost", { name, channel }))) return;
+    }
+    showRelNotice("");
+    try {
+      const res = await api("POST", "/api/bundles/post", { folder: name, mode });
+      state.selectedJobId = res.job.id;
+      showRelNotice(tr("rel.postQueued", { name: res.job.name }), true);
+    } catch (err) {
+      showRelNotice(err.message, false);
+    }
+    loadBundles();
+  }
+
+  async function openBundleSettings() {
+    $("bunSettingsMsg").classList.add("hidden");
+    $("bunSettingsOverlay").classList.remove("hidden");
+    $("bunSettingsOverlay").setAttribute("aria-hidden", "false");
+    const s = (await api("GET", "/api/bundles")).settings || {};
+    $("bunDir").value = s.bundle_watch_dir || "";
+    $("bunInclude").value = s.bundle_include ?? "*.zip";
+    $("bunExclude").value = s.bundle_exclude ?? "*-source-*";
+    $("bunMarker").value = s.bundle_marker || "READY";
+    $("bunReadmeFile").checked = Boolean(s.bundle_readme_as_file);
+    $("bunManifest").checked = Boolean(s.bundle_post_manifest);
+    $("bunEnabled").checked = Boolean(s.bundle_watch_enabled);
+    await fillPostableChannels("bunChannel", s.bundle_channel_id || "", s.bundle_channel_title, tr("rel.notSet"));
+    const testLabel = s.test_fallback_title ? tr("rel.defaultNamed", { name: s.test_fallback_title }) : tr("rel.notSet");
+    await fillPostableChannels("bunTestChannel", s.bundle_test_channel_id || "", s.bundle_test_channel_title, testLabel);
+  }
+
+  async function saveBundleSettings() {
+    const body = {
+      bundle_watch_dir: $("bunDir").value.trim(),
+      bundle_channel_id: $("bunChannel").value,
+      bundle_channel_title: selectedTitle("bunChannel"),
+      bundle_test_channel_id: $("bunTestChannel").value,
+      bundle_test_channel_title: selectedTitle("bunTestChannel"),
+      bundle_include: $("bunInclude").value.trim(),
+      bundle_exclude: $("bunExclude").value.trim(),
+      bundle_marker: $("bunMarker").value.trim() || "READY",
+      bundle_readme_as_file: $("bunReadmeFile").checked,
+      bundle_post_manifest: $("bunManifest").checked,
+      bundle_watch_enabled: $("bunEnabled").checked,
+    };
+    if (body.bundle_watch_enabled && (!body.bundle_watch_dir || !body.bundle_channel_id)) {
+      showAlert("bunSettingsMsg", tr("bun.errEnable"), false);
+      return;
+    }
+    try {
+      await api("PUT", "/api/settings", body);
+      showAlert("bunSettingsMsg", tr("relSet.saved"), true);
+      loadBundles();
+    } catch (err) {
+      showAlert("bunSettingsMsg", err.message, false);
+    }
+  }
+
   /* ---------- Release link (one-off post from a pasted GitHub link) ---------- */
   async function openLinkPanel() {
     state.rel.link = null;
@@ -1641,7 +1774,10 @@
     updatePlannedSockets();
     updateDlSelectionLabel();
     if (!$("dlFilesBox").classList.contains("hidden")) renderDlFiles();
-    if (state.view === "releases") renderReleases();
+    if (state.view === "releases") {
+      renderReleases();
+      renderBundles();
+    }
     // Chat lists include the translated "Saved Messages" entry: rebuild them if loaded.
     if (state.channels.length) loadChannels(false);
     if ($("dlChatSelect").options.length > 1) loadDlChats(false);
@@ -1670,6 +1806,19 @@
         showRelNotice(err.message, false);
       }
       loadReleases();
+    };
+    $("btnBunSettings").onclick = openBundleSettings;
+    $("btnBunSettingsSave").onclick = saveBundleSettings;
+    $("btnBunBrowse").onclick = () => openFsBrowser("bunDir", true);
+    $("btnBunScan").onclick = async () => {
+      showRelNotice("");
+      try {
+        const res = await api("POST", "/api/bundles/scan");
+        showRelNotice(res.queued ? trn("bun.queuedN", res.queued) : tr("bun.nothingNew"), true);
+      } catch (err) {
+        showRelNotice(err.message, false);
+      }
+      loadBundles();
     };
     $("btnRelLink").onclick = openLinkPanel;
     $("btnRelLinkLoad").onclick = loadLink;

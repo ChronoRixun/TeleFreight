@@ -68,6 +68,22 @@
         </div>
       </div>
       <div id="relNotice" class="alert hidden"></div>
+
+      <section class="bundle-panel">
+        <div class="rel-head">
+          <div>
+            <h3 data-i18n="bun.title">Stable Bundles</h3>
+            <p id="bunStatusLine" class="mono-dim small"></p>
+          </div>
+          <div class="rel-head-actions">
+            <button id="btnBunSettings" class="btn btn--ghost btn--sm" type="button" data-i18n="bun.settings">Bundle Settings</button>
+            <button id="btnBunScan" class="btn btn--secondary btn--sm" type="button" data-i18n="bun.scan">Check Folder Now</button>
+          </div>
+        </div>
+        <div id="bunFolderList" class="rel-ex-list"></div>
+      </section>
+
+      <h3 class="rel-section-title" data-i18n="rel.reposTitle">Watched GitHub Repos</h3>
       <div id="relRepoList" class="rel-repo-grid"></div>
     </main>
 
@@ -523,6 +539,69 @@
       <div class="drawer-body">
         <div id="relExplorerList" class="rel-ex-list"></div>
         <div id="relExplorerError" class="alert alert--error hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over: Stable bundle settings -->
+  <div id="bunSettingsOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="bunSettingsTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="bunSettingsTitle" data-i18n="bunSet.title">Stable Bundle Settings</h2>
+          <p class="muted" data-i18n="bunSet.subtitle">TeleFreight watches a folder of dated bundle folders. When one is complete (its marker file is there), it posts the folder's README.telegram.txt, then its files, once.</p>
+        </div>
+        <button class="icon-btn" data-close="bunSettingsOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <div class="sub-panel">
+          <div class="field field--full">
+            <label for="bunDir" data-i18n="bunSet.dir">Folder to watch (holds one folder per bundle)</label>
+            <div class="input-row">
+              <input id="bunDir" type="text" class="mono" placeholder="D:\Projects\…\stable-bundle" />
+              <button id="btnBunBrowse" class="btn btn--ghost" type="button" data-i18n="common.browse">Browse</button>
+            </div>
+          </div>
+          <div class="form-grid mt-sm">
+            <div class="field">
+              <label for="bunChannel" data-i18n="bunSet.channel">Post bundles to</label>
+              <select id="bunChannel"></select>
+            </div>
+            <div class="field">
+              <label for="bunTestChannel" data-i18n="bunSet.testChannel">Channel for “Test” posts</label>
+              <select id="bunTestChannel"></select>
+            </div>
+          </div>
+        </div>
+        <div class="sub-panel">
+          <div class="form-grid">
+            <div class="field">
+              <label for="bunInclude" data-i18n="bunSet.include">Files to post (patterns)</label>
+              <input id="bunInclude" type="text" class="mono" />
+            </div>
+            <div class="field">
+              <label for="bunExclude" data-i18n="bunSet.exclude">Files to skip (patterns)</label>
+              <input id="bunExclude" type="text" class="mono" />
+            </div>
+            <div class="field">
+              <label for="bunMarker" data-i18n="bunSet.marker">Marker file (bundle is complete)</label>
+              <input id="bunMarker" type="text" class="mono" />
+            </div>
+          </div>
+          <div class="checkbox-grid mt-sm">
+            <label class="checkbox-row"><input id="bunReadmeFile" type="checkbox" /><span data-i18n="bunSet.readmeFile">Also attach README.txt as a file</span></label>
+            <label class="checkbox-row"><input id="bunManifest" type="checkbox" /><span data-i18n="bunSet.manifest">Post a manifest and a .sha256 file at the end</span></label>
+          </div>
+          <p class="hint mt-xs" data-i18n="bunSet.checkNote">Before anything is posted, every file is checked against the bundle's SHA256SUMS.txt. Any mismatch, missing file, or a missing/too-long README.telegram.txt stops it with nothing posted.</p>
+        </div>
+        <div class="sub-panel">
+          <label class="checkbox-row checkbox-row--amber"><input id="bunEnabled" type="checkbox" /><span data-i18n-html="bunSet.enabled"><strong>Post new bundles automatically</strong> to the channel above (each folder once)</span></label>
+        </div>
+        <div id="bunSettingsMsg" class="alert hidden"></div>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn btn--ghost" data-close="bunSettingsOverlay" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="btnBunSettingsSave" class="btn btn--primary" type="button" data-i18n="relSet.save">Save</button>
       </div>
     </div>
   </div>

@@ -47,6 +47,23 @@ class SettingsUpdate(BaseModel):
     release_poll_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     release_default_channel_id: Optional[str] = None
     release_default_channel_title: Optional[str] = None
+    # Stable bundles
+    bundle_watch_enabled: Optional[bool] = None
+    bundle_watch_dir: Optional[str] = None
+    bundle_channel_id: Optional[str] = None
+    bundle_channel_title: Optional[str] = None
+    bundle_test_channel_id: Optional[str] = None
+    bundle_test_channel_title: Optional[str] = None
+    bundle_marker: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    bundle_include: Optional[str] = None
+    bundle_exclude: Optional[str] = None
+    bundle_readme_as_file: Optional[bool] = None
+    bundle_post_manifest: Optional[bool] = None
+
+
+class BundlePostRequest(BaseModel):
+    folder: str = Field(..., min_length=1)  # the dated folder's name
+    mode: Literal["post", "dry_run", "test"] = "post"
 
 
 class ReleaseRepoRequest(BaseModel):
