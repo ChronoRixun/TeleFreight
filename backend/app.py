@@ -23,6 +23,8 @@ from .models import (
     CreateJobRequest,
     ImportReleaseRelayRequest,
     PostReleaseRequest,
+    ReleaseLinkPostRequest,
+    ReleaseLinkPreviewRequest,
     ReleasePreviewRequest,
     ReleaseRepoRequest,
     ScanSourceRequest,
@@ -272,6 +274,26 @@ async def releases_post(repo_id: str, req: PostReleaseRequest) -> dict[str, Any]
 async def releases_preview(req: ReleasePreviewRequest) -> dict[str, Any]:
     try:
         return await releases.preview(req.slug, req.include_globs, req.exclude_globs)
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/link/preview")
+async def releases_link_preview(req: ReleaseLinkPreviewRequest) -> dict[str, Any]:
+    try:
+        return await releases.link_preview(req.url)
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/link/post")
+async def releases_link_post(req: ReleaseLinkPostRequest) -> dict[str, Any]:
+    try:
+        job = await releases.post_link(
+            req.url, req.release_id, req.asset_names, req.channel_id, req.channel_title,
+            post_notes=req.post_notes, verify_sha256=req.verify_sha256, dry_run=req.dry_run,
+        )
+        return {"job": job}
     except (ValueError, GitHubError) as exc:
         raise _release_error(exc)
 

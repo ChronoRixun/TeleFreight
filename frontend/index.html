@@ -63,6 +63,7 @@
           <button id="btnRelImport" class="btn btn--ghost btn--sm hidden" type="button" data-i18n="rel.import">Import from ReleaseRelay</button>
           <button id="btnRelSettings" class="btn btn--ghost btn--sm" type="button" data-i18n="rel.settings">Releases Settings</button>
           <button id="btnRelCheckAll" class="btn btn--secondary btn--sm" type="button" data-i18n="rel.checkNow">Check Now</button>
+          <button id="btnRelLink" class="btn btn--secondary btn--sm" type="button" data-i18n="link.button">Post a Release Link</button>
           <button id="btnRelAdd" class="btn btn--primary btn--sm" type="button" data-i18n="rel.addRepo">+ Add Repo</button>
         </div>
       </div>
@@ -451,6 +452,60 @@
       <div class="drawer-footer">
         <button class="btn btn--ghost" data-close="relRepoOverlay" type="button" data-i18n="common.cancel">Cancel</button>
         <button id="btnRelRepoSave" class="btn btn--primary" type="button" data-i18n="relRepo.save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over: Post a release from a pasted GitHub link -->
+  <div id="relLinkOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="relLinkTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="relLinkTitle" data-i18n="link.title">Post a Release Link</h2>
+          <p class="muted" data-i18n="link.subtitle">Paste a link to any GitHub release. TeleFreight downloads the files you pick and posts them to your channel. The repo isn't watched afterwards.</p>
+        </div>
+        <button class="icon-btn" data-close="relLinkOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <div class="field field--full">
+          <label for="relLinkUrl" data-i18n="link.url">GitHub release link</label>
+          <div class="input-row">
+            <input id="relLinkUrl" type="text" class="mono" placeholder="https://github.com/owner/repo/releases/tag/v1.0" />
+            <button id="btnRelLinkLoad" class="btn btn--secondary" type="button" data-i18n="link.load">Load</button>
+          </div>
+          <span class="hint" data-i18n="link.urlHint">A release page, a …/releases/latest link, a direct file link, or just the repo (its latest release).</span>
+        </div>
+
+        <div id="relLinkInfo" class="scan-box hidden"></div>
+
+        <div id="relLinkFilesBox" class="scan-box hidden">
+          <div class="scan-summary">
+            <label class="checkbox-row">
+              <input id="relLinkAll" type="checkbox" />
+              <span data-i18n="link.selectAll">Select all</span>
+            </label>
+            <strong id="relLinkCount" class="mono"></strong>
+          </div>
+          <div id="relLinkFiles" class="scan-table dl-table"></div>
+        </div>
+
+        <div class="sub-panel">
+          <div class="field">
+            <label for="relLinkChannel" data-i18n="link.channel">Post to</label>
+            <select id="relLinkChannel"></select>
+          </div>
+          <div class="checkbox-grid mt-sm">
+            <label class="checkbox-row"><input id="relLinkNotes" type="checkbox" checked /><span data-i18n="relRepo.notes">Post an announcement with the release notes first</span></label>
+            <label class="checkbox-row"><input id="relLinkVerify" type="checkbox" checked /><span data-i18n="relRepo.verify">Check files against the release's SHA-256 list, if it has one</span></label>
+          </div>
+        </div>
+        <div id="relLinkError" class="alert alert--error hidden"></div>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn btn--ghost" data-close="relLinkOverlay" type="button" data-i18n="common.cancel">Cancel</button>
+        <div class="spacer"></div>
+        <button id="btnRelLinkDry" class="btn btn--ghost" type="button" data-i18n="relEx.dryRun">Dry run</button>
+        <button id="btnRelLinkPost" class="btn btn--primary" type="button" data-i18n="link.post">Post to Channel</button>
       </div>
     </div>
   </div>

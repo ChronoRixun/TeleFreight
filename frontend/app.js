@@ -21,7 +21,7 @@
       nextOffsetId: null,
     },
     view: "transfers",
-    rel: { repos: [], status: null, editingId: null, channels: [], exploring: null },
+    rel: { repos: [], status: null, editingId: null, channels: [], exploring: null, link: null },
   };
 
   // Translations (frontend/i18n.js). Named tr/trn because `t` is used for telemetry below.
@@ -1221,6 +1221,7 @@
           <p>${escHtml(tr("rel.emptyBody"))}</p>
           <div class="empty-cta-row">
             <button class="btn btn--primary" type="button" data-act="add">${escHtml(tr("rel.addRepo"))}</button>
+            <button class="btn btn--secondary" type="button" data-act="link">${escHtml(tr("link.button"))}</button>
             ${st.releaserelay_found ? `<button class="btn btn--secondary" type="button" data-act="import">${escHtml(tr("rel.import"))}</button>` : ""}
           </div>
         </div>`;
@@ -1272,6 +1273,7 @@
     showRelNotice("");
     try {
       if (action === "add") return openRepoEditor(null);
+      if (action === "link") return openLinkPanel();
       if (action === "import") return importReleaseRelay();
       if (!repo) return;
       if (action === "check") {
@@ -1473,6 +1475,123 @@
     }
   }
 
+  /* ---------- Release link (one-off post from a pasted GitHub link) ---------- */
+  async function openLinkPanel() {
+    state.rel.link = null;
+    $("relLinkUrl").value = "";
+    $("relLinkInfo").classList.add("hidden");
+    $("relLinkFilesBox").classList.add("hidden");
+    $("relLinkError").classList.add("hidden");
+    $("relLinkOverlay").classList.remove("hidden");
+    $("relLinkOverlay").setAttribute("aria-hidden", "false");
+    $("relLinkUrl").focus();
+    const st = state.rel.status || {};
+    await fillPostableChannels("relLinkChannel", st.default_channel_id || "", st.default_channel_title, tr("link.chooseChannel"));
+  }
+
+  function showLinkError(msg) {
+    const el = $("relLinkError");
+    el.textContent = msg || "";
+    el.classList.toggle("hidden", !msg);
+  }
+
+  async function loadLink() {
+    showLinkError("");
+    const url = $("relLinkUrl").value.trim();
+    if (!url) return showLinkError(tr("link.errUrl"));
+    $("btnRelLinkLoad").disabled = true;
+    $("relLinkInfo").classList.remove("hidden");
+    $("relLinkInfo").innerHTML = `<div class="muted small">${escHtml(tr("link.loading"))}</div>`;
+    try {
+      const res = await api("POST", "/api/releases/link/preview", { url });
+      state.rel.link = { ...res, url, selected: new Set(res.preselect || []) };
+      const r = res.release;
+      $("relLinkInfo").innerHTML = `
+        <div class="rel-link-head">
+          <span class="rel-link-title">${escHtml(r.name)} <code>${escHtml(r.tag_name)}</code>
+            ${r.prerelease ? `<span class="badge badge--amber">${escHtml(tr("rel.beta"))}</span>` : ""}</span>
+          <span class="mono-dim small">${escHtml(res.slug)} · ${escHtml(r.published_at ? new Date(r.published_at).toLocaleDateString() : "")}
+            · <a href="${escHtml(r.html_url)}" target="_blank" rel="noopener">${escHtml(tr("link.openOnGithub"))}</a></span>
+        </div>
+        ${r.notes ? `<div class="rel-link-notes">${escHtml(r.notes)}</div>` : ""}`;
+      renderLinkFiles();
+    } catch (err) {
+      $("relLinkInfo").classList.add("hidden");
+      $("relLinkFilesBox").classList.add("hidden");
+      showLinkError(err.message);
+    } finally {
+      $("btnRelLinkLoad").disabled = false;
+    }
+  }
+
+  function renderLinkFiles() {
+    const link = state.rel.link;
+    if (!link) return;
+    $("relLinkFilesBox").classList.remove("hidden");
+    const list = $("relLinkFiles");
+    if (!link.assets.length) {
+      list.innerHTML = `<div class="muted small">${escHtml(tr("link.noFiles"))}</div>`;
+    } else {
+      list.innerHTML = link.assets
+        .map((a) => {
+          const on = link.selected.has(a.name);
+          return `
+            <label class="dl-row ${on ? "dl-row--selected" : ""}" title="${escHtml(a.name)}">
+              <input type="checkbox" data-name="${escHtml(a.name)}" ${on ? "checked" : ""} />
+              <span class="dl-name">${escHtml(a.name)}</span>
+              <span>${escHtml(a.size_human)}</span>
+              <span></span><span></span>
+            </label>`;
+        })
+        .join("");
+      list.querySelectorAll("input[data-name]").forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) link.selected.add(cb.dataset.name);
+          else link.selected.delete(cb.dataset.name);
+          cb.closest(".dl-row").classList.toggle("dl-row--selected", cb.checked);
+          updateLinkCount();
+        };
+      });
+    }
+    $("relLinkAll").checked = link.assets.length > 0 && link.selected.size === link.assets.length;
+    updateLinkCount();
+  }
+
+  function updateLinkCount() {
+    const link = state.rel.link;
+    if (!link) return;
+    const bytes = link.assets.filter((a) => link.selected.has(a.name)).reduce((s, a) => s + a.size, 0);
+    $("relLinkCount").textContent = tr("link.selected", { n: link.selected.size, total: link.assets.length, size: fmtBytes(bytes) });
+  }
+
+  async function postLink(dryRun) {
+    showLinkError("");
+    const link = state.rel.link;
+    if (!link) return showLinkError(tr("link.errLoadFirst"));
+    if (!$("relLinkChannel").value) return showLinkError(tr("link.errChannel"));
+    const btn = dryRun ? $("btnRelLinkDry") : $("btnRelLinkPost");
+    btn.disabled = true;
+    try {
+      const res = await api("POST", "/api/releases/link/post", {
+        url: link.url,
+        release_id: link.release.id,
+        asset_names: link.assets.filter((a) => link.selected.has(a.name)).map((a) => a.name),
+        channel_id: $("relLinkChannel").value,
+        channel_title: selectedTitle("relLinkChannel"),
+        post_notes: $("relLinkNotes").checked,
+        verify_sha256: $("relLinkVerify").checked,
+        dry_run: dryRun,
+      });
+      state.selectedJobId = res.job.id;
+      closeOverlay("relLinkOverlay");
+      showRelNotice(tr("rel.postQueued", { name: res.job.name }), true);
+    } catch (err) {
+      showLinkError(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function openRelSettings() {
     $("relSettingsMsg").classList.add("hidden");
     $("relSettingsOverlay").classList.remove("hidden");
@@ -1552,6 +1671,19 @@
       }
       loadReleases();
     };
+    $("btnRelLink").onclick = openLinkPanel;
+    $("btnRelLinkLoad").onclick = loadLink;
+    $("relLinkUrl").onkeydown = (e) => {
+      if (e.key === "Enter") loadLink();
+    };
+    $("relLinkAll").onchange = () => {
+      const link = state.rel.link;
+      if (!link) return;
+      link.selected = new Set($("relLinkAll").checked ? link.assets.map((a) => a.name) : []);
+      renderLinkFiles();
+    };
+    $("btnRelLinkPost").onclick = () => postLink(false);
+    $("btnRelLinkDry").onclick = () => postLink(true);
     $("btnRelRepoSave").onclick = saveRepo;
     $("btnRelPreview").onclick = previewRepo;
     $("btnRelSettingsSave").onclick = saveRelSettings;

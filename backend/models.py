@@ -76,6 +76,21 @@ class PostReleaseRequest(BaseModel):
     dry_run: bool = False
 
 
+class ReleaseLinkPreviewRequest(BaseModel):
+    url: str = Field(..., min_length=3)
+
+
+class ReleaseLinkPostRequest(BaseModel):
+    url: str = Field(..., min_length=3)
+    release_id: int
+    asset_names: list[str] = Field(default_factory=list, max_length=500)
+    channel_id: str = ""
+    channel_title: str = ""
+    post_notes: bool = True
+    verify_sha256: bool = True
+    dry_run: bool = False
+
+
 class ImportReleaseRelayRequest(BaseModel):
     folder: Optional[str] = None
 

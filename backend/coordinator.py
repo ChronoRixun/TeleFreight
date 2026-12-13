@@ -1430,13 +1430,16 @@ class UploadCoordinator:
         target_title: str,
         history_id: int | None = None,
         dry_run: bool = False,
+        asset_names: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Queue a job that posts one GitHub release (header + its matching files)."""
+        """Queue a job that posts one GitHub release (header + its matching files).
+        `asset_names` picks exact files instead of the repo's patterns (release links)."""
         cfg = load_config()
         slug, tag = repo["slug"], str(release.get("tag_name") or "")
-        matched, _ = match_asset_filters(release.get("assets") or [], repo["include_globs"], repo["exclude_globs"])
+        matched = _pick_assets(release, repo["include_globs"], repo["exclude_globs"], asset_names)
         meta = {
-            "repo_id": repo["id"],
+            "asset_names": asset_names,
+            "repo_id": repo.get("id"),
             "repo_slug": slug,
             "release_id": int(release["id"]),
             "history_id": history_id,
@@ -1491,7 +1494,8 @@ class UploadCoordinator:
         meta = json.loads(job["meta"] or "{}")
         slug, tag = meta["repo_slug"], meta["tag"]
         release = await self.gh.fetch_release(slug, meta["release_id"])
-        matched, annotated = match_asset_filters(release.get("assets") or [], meta["include_globs"], meta["exclude_globs"])
+        _, annotated = match_asset_filters(release.get("assets") or [], "", "")
+        matched = _pick_assets(release, meta["include_globs"], meta["exclude_globs"], meta.get("asset_names"))
         cfg = load_config()
         meta["header_html"] = format_release_header_html(
             slug, release, matched, max_notes_chars=int(cfg.get("release_max_notes_chars", 2800))
@@ -1960,6 +1964,19 @@ class UploadCoordinator:
                 return
             except Exception:
                 pass
+
+
+def _pick_assets(
+    release: dict[str, Any], include_globs: str, exclude_globs: str, asset_names: list[str] | None
+) -> list[dict[str, Any]]:
+    """The release files to post: exact names if a list is given (a release link; an
+    empty list = announcement only), otherwise the repo's include/exclude patterns."""
+    if asset_names is not None:
+        _, annotated = match_asset_filters(release.get("assets") or [], "", "")
+        wanted = set(asset_names)
+        return [a for a in annotated if a["name"] in wanted]
+    matched, _ = match_asset_filters(release.get("assets") or [], include_globs, exclude_globs)
+    return matched
 
 
 def _release_caption(job: dict[str, Any], part: dict[str, Any]) -> str:

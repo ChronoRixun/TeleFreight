@@ -14,6 +14,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -48,6 +49,34 @@ def normalize_slug(raw: str) -> str:
     if not _SLUG_RE.match(s):
         raise ValueError(f"'{raw}' isn't a GitHub repo. Use 'owner/repo' or the repo's github.com link.")
     return s
+
+
+_RELEASE_LINK_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/([^/\s#?]+)"
+    r"(?:/releases(?:/(?:tag/([^/\s#?]+)|download/([^/\s#?]+)/([^/\s#?]+)|(latest)))?)?/?(?:[#?].*)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_release_link(raw: str) -> dict[str, Any]:
+    """A GitHub link -> {"slug", "tag" (None = latest), "asset" (a file the link points to)}.
+
+    Accepts a release page (…/releases/tag/v1.2), …/releases/latest, a direct file
+    link (…/releases/download/v1.2/app.zip), the repo itself, or plain 'owner/repo'.
+    """
+    s = (raw or "").strip()
+    m = _RELEASE_LINK_RE.match(s)
+    if not m:
+        return {"slug": normalize_slug(s), "tag": None, "asset": None}  # 'owner/repo'
+    owner, repo, tag, dl_tag, dl_file, _latest = m.groups()
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    unq = urllib.parse.unquote
+    return {
+        "slug": normalize_slug(f"{owner}/{repo}"),
+        "tag": unq(tag or dl_tag) if (tag or dl_tag) else None,
+        "asset": unq(dl_file) if dl_file else None,
+    }
 
 
 def parse_globs(raw: str) -> list[str]:
@@ -284,6 +313,27 @@ class GitHubClient:
             self._get_json_sync, f"{API_BASE}/repos/{normalize_slug(slug)}/releases/{int(release_id)}"
         )
         return data
+
+    async def fetch_release_by_tag(self, slug: str, tag: str | None) -> dict[str, Any]:
+        """A release by its tag, or the latest one when `tag` is None (falling back to
+        the newest pre-release if the repo has no stable release)."""
+        slug = normalize_slug(slug)
+        if tag:
+            url = f"{API_BASE}/repos/{slug}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+            try:
+                _, _, data = await asyncio.to_thread(self._get_json_sync, url)
+                return data
+            except GitHubError as exc:
+                raise GitHubError(f"No release tagged '{tag}' in {slug}.") from exc
+        try:
+            _, _, data = await asyncio.to_thread(self._get_json_sync, f"{API_BASE}/repos/{slug}/releases/latest")
+            return data
+        except GitHubError:
+            _, _, releases = await self.fetch_releases(slug, per_page=5)
+            newest = next((r for r in releases if not r.get("draft")), None)
+            if not newest:
+                raise GitHubError(f"{slug} has no releases yet.")
+            return newest
 
     def _open_asset_sync(self, asset: dict[str, Any], extra_headers: dict[str, str] | None = None):
         """Open an asset download. Public: the browser URL. With a token: the API URL,

@@ -37,6 +37,7 @@ The **Releases** section watches GitHub repos and posts each new release to a Te
 - **Big files:** anything over your Telegram limit is split with 7-Zip automatically.
 - **Same engine:** releases run through the upload queue like any other job: parallel, in order, pausable, with FloodWait handling.
 - **Older releases:** the **Releases** button on a repo lists its recent releases to post (or dry-run) on demand.
+- **Post a Release Link:** paste a link to any GitHub release (a release page, `…/releases/latest`, a direct file link, or just the repo), tick the files you want, pick a channel, and TeleFreight downloads and posts them. It's a one-off: the repo isn't watched afterwards.
 - **From ReleaseRelay:** **Import from ReleaseRelay** brings over its repos, the releases it already handled (so nothing is posted twice), and its default channel and GitHub token.
 - **GitHub token (optional):** without one, GitHub allows 60 checks an hour and checks are spaced out to stay under that. A token raises it to 5,000 and allows private repos.
 

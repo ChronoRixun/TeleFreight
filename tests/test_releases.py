@@ -65,6 +65,11 @@ class FakeGitHub:
             return True, etag, []
         return False, tag, [{k: v for k, v in r.items() if k != "_data"} for r in rels]
 
+    async def fetch_release_by_tag(self, slug, tag):
+        rels = sorted(self.releases[slug], key=lambda r: -r["id"])
+        r = next(r for r in rels if r["tag_name"] == tag) if tag else rels[0]
+        return {k: v for k, v in r.items() if k != "_data"}
+
     async def fetch_release(self, slug, release_id):
         r = next(r for r in self.releases[slug] if r["id"] == release_id)
         return {k: v for k, v in r.items() if k != "_data"}
@@ -335,6 +340,69 @@ def test_import_from_releaserelay(env):
             assert await rm.poll_repo(await rm.get_repo(repo["id"])) == 1
             # Importing again doesn't duplicate the repo.
             assert (await rm.import_releaserelay(str(rr)))["skipped"] == 1
+        finally:
+            await coord.stop()
+            await db.close()
+    asyncio.run(_run())
+
+
+# ---------------------------------------------------------------- release links
+
+from backend.github import parse_release_link  # noqa: E402
+
+
+def test_parse_release_link():
+    assert parse_release_link("https://github.com/o/r/releases/tag/v1.2") == {"slug": "o/r", "tag": "v1.2", "asset": None}
+    assert parse_release_link("github.com/o/r/releases/latest")["tag"] is None
+    assert parse_release_link("https://github.com/o/r/releases/download/v1.2/app%20x64.zip") == {
+        "slug": "o/r", "tag": "v1.2", "asset": "app x64.zip"}
+    assert parse_release_link("https://github.com/o/r") == {"slug": "o/r", "tag": None, "asset": None}
+    assert parse_release_link("o/r")["slug"] == "o/r"
+    with pytest.raises(ValueError):
+        parse_release_link("https://gitlab.com/o/r")
+
+
+def test_link_posts_only_the_picked_files(env):
+    async def _run():
+        db, coord, rm, gh = await env.make()
+        a, b = os.urandom(3000), os.urandom(4000)
+        gh.releases["o/r"] = [make_release(5, "v1.0", {"a.zip": a, "b.zip": b, "src.zip": b"s"})]
+        try:
+            prev = await rm.link_preview("https://github.com/o/r/releases/download/v1.0/b.zip")
+            assert prev["release"]["tag_name"] == "v1.0"
+            assert prev["preselect"] == ["b.zip"]  # a direct file link picks that file
+            assert [x["name"] for x in prev["assets"]] == ["a.zip", "b.zip", "src.zip"]
+
+            with pytest.raises(ValueError, match="channel"):
+                await rm.post_link(prev["slug"], 5, ["b.zip"], "", "", dry_run=True)
+            with pytest.raises(ValueError, match="aren't in that release"):
+                await rm.post_link(prev["slug"], 5, ["nope.zip"], "-1001", "Chan", dry_run=True)
+
+            job = await rm.post_link("https://github.com/o/r/releases/tag/v1.0", 5, ["a.zip", "b.zip"],
+                                     "-1001", "Chan", dry_run=True)
+            job = await wait_job(db, job["id"])
+            assert job["status"] == "completed", job.get("error_message")
+            assert [p["filename"] for p in job["parts"]] == ["a.zip", "b.zip"]
+            assert job["target_channel_title"] == "Chan"
+            assert json.loads(job["meta"])["header_msg_id"] == 5000
+            assert await rm.list_repos() == []  # a link doesn't start watching the repo
+        finally:
+            await coord.stop()
+            await db.close()
+    asyncio.run(_run())
+
+
+def test_link_announcement_only(env):
+    async def _run():
+        db, coord, rm, gh = await env.make()
+        gh.releases["o/r"] = [make_release(6, "v2.0", {"a.zip": b"x"})]
+        try:
+            job = await wait_job(db, (await rm.post_link("o/r", 6, [], "-1001", "Chan", post_notes=True, dry_run=True))["id"])
+            assert job["status"] == "completed", job.get("error_message")
+            assert job["parts"] == []
+            assert json.loads(job["meta"])["header_msg_id"] == 5000
+            with pytest.raises(ValueError, match="at least one file"):
+                await rm.post_link("o/r", 6, [], "-1001", "Chan", post_notes=False, dry_run=True)
         finally:
             await coord.stop()
             await db.close()

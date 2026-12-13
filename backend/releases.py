@@ -17,7 +17,7 @@ from typing import Any
 
 from .config import BASE_DIR, load_config, save_config
 from .db import Database
-from .github import GitHubClient, GitHubError, match_asset_filters, normalize_slug
+from .github import GitHubClient, GitHubError, match_asset_filters, normalize_slug, parse_release_link
 
 # Without a GitHub token, GitHub allows 60 requests an hour; use at most half.
 ANON_POLLS_PER_HOUR = 30
@@ -282,6 +282,53 @@ class ReleaseManager:
         job = await self.coord.create_release_job(repo, release, target_id, target_title, history_id=history_id, dry_run=dry_run)
         await self._record(repo_id, release, "queued", job_id=job["id"])
         return job
+
+    # ---------------------------------------------------------------- release links
+
+    async def link_preview(self, url: str) -> dict[str, Any]:
+        """What a pasted GitHub link points to: the release and its files. If the link
+        is a direct file download, that file comes pre-selected."""
+        link = parse_release_link(url)
+        release = await self.gh.fetch_release_by_tag(link["slug"], link["tag"])
+        _, assets = match_asset_filters(release.get("assets") or [], "", "")
+        preselect = [link["asset"]] if link["asset"] and any(a["name"] == link["asset"] for a in assets) else [a["name"] for a in assets]
+        notes = (release.get("body") or "").strip()
+        return {
+            "slug": link["slug"],
+            "release": {
+                "id": release["id"], "tag_name": release.get("tag_name"), "name": release.get("name") or release.get("tag_name"),
+                "prerelease": bool(release.get("prerelease")), "published_at": release.get("published_at"),
+                "notes": notes[:1200] + ("…" if len(notes) > 1200 else ""),
+                "html_url": release.get("html_url") or f"https://github.com/{link['slug']}/releases",
+            },
+            "assets": assets,
+            "preselect": preselect,
+            "default_channel_id": load_config().get("release_default_channel_id") or "",
+        }
+
+    async def post_link(
+        self, url: str, release_id: int, asset_names: list[str], channel_id: str, channel_title: str,
+        post_notes: bool = True, verify_sha256: bool = True, dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Post one release from a pasted link to a channel, without watching the repo."""
+        slug = parse_release_link(url)["slug"]
+        if not channel_id:
+            raise ValueError("Choose a channel to post to.")
+        if not asset_names and not post_notes:
+            raise ValueError("Pick at least one file, or tick the announcement.")
+        if not dry_run and (not self.coord.tg.client or not self.coord.tg.status()["authorized"]):
+            raise ValueError("Sign in to Telegram first.")
+        release = await self.gh.fetch_release(slug, release_id)
+        names = {a.get("name") for a in release.get("assets") or []}
+        missing = [n for n in asset_names if n not in names]
+        if missing:
+            raise ValueError(f"These files aren't in that release (any more): {', '.join(missing[:3])}")
+        one_off = {"id": None, "slug": slug, "include_globs": "", "exclude_globs": "",
+                   "post_notes": post_notes, "verify_sha256": verify_sha256}
+        # An empty list means "announcement only".
+        return await self.coord.create_release_job(
+            one_off, release, channel_id, channel_title, dry_run=dry_run, asset_names=list(asset_names),
+        )
 
     # ---------------------------------------------------------------- explorer / preview
 
