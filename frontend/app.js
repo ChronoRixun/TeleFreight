@@ -20,6 +20,8 @@
       selected: new Map(), // message_id -> file
       nextOffsetId: null,
     },
+    view: "transfers",
+    rel: { repos: [], status: null, editingId: null, channels: [], exploring: null },
   };
 
   // Translations (frontend/i18n.js). Named tr/trn because `t` is used for telemetry below.
@@ -312,7 +314,12 @@
       case "running":
       case "splitting":
       case "extracting":
+      case "fetching":
+      case "queued":
       case "hashing": return "badge--amber";
+      case "seen":
+      case "skipped":
+      case "new": return "badge--neutral";
       case "flood_wait":
       case "failed": return "badge--crimson";
       default: return "badge--neutral";
@@ -347,7 +354,11 @@
             : "progress-fill";
         const selected = j.id === state.selectedJobId ? "selected" : "";
         const dryTag = j.dry_run ? `<span class="badge badge--amber">${escHtml(tr("tag.dry"))}</span> ` : "";
-        const dlTag = isDownload(j) ? `<span class="badge badge--teal">${escHtml(tr("tag.dl"))}</span> ` : "";
+        const dlTag = isDownload(j)
+          ? `<span class="badge badge--teal">${escHtml(tr("tag.dl"))}</span> `
+          : j.mode === "release"
+          ? `<span class="badge badge--amber">${escHtml(tr("tag.rel"))}</span> `
+          : "";
         const chat = j.target_channel_title || j.target_channel_id;
         const counts = { done: j.parts_posted || 0, total: j.parts_total || 0 };
         return `
@@ -471,7 +482,7 @@
     if (state.renderedJobKey === structuralKey && $("activeSubLine") && $("conveyorGrid")) {
       $("activeSubLine").innerHTML = subLineHtml(job, totalPct, parts.length);
       $("conveyorGrid").innerHTML = buildTilesHtml(parts, nextCommit);
-      if ((job.status === "splitting" || job.status === "extracting") && $("splitPctLabel") && $("splitPctBar")) {
+      if (["splitting", "extracting", "fetching"].includes(job.status) && $("splitPctLabel") && $("splitPctBar")) {
         const pct = telemetry?.split_pct || 0;
         $("splitPctLabel").textContent = `${pct}%`;
         $("splitPctBar").style.width = `${pct}%`;
@@ -480,17 +491,19 @@
     }
 
     state.renderedJobKey = structuralKey;
-    const isRunning = ["running", "splitting", "hashing", "extracting", "flood_wait", "queued"].includes(job.status);
+    const isRunning = ["running", "splitting", "hashing", "extracting", "fetching", "flood_wait", "queued"].includes(job.status);
     const canResume = ["paused", "failed"].includes(job.status);
     const isTerminal = ["completed", "cancelled"].includes(job.status);
 
     const bannerTitle = escHtml(
       job.status === "extracting"
         ? tr("job.extractBanner", { path: job.source_path })
+        : job.status === "fetching"
+        ? tr("job.fetchBanner", { file: telemetry?.split_line || "" })
         : tr("job.splitBanner", { level: job.compression_level, mb: job.split_volume_mb })
     );
     const splitBanner =
-      job.status === "splitting" || job.status === "extracting"
+      ["splitting", "extracting", "fetching"].includes(job.status)
         ? `
         <div class="split-banner">
           <div class="split-banner-head">
@@ -510,7 +523,9 @@
 
     const fact = (labelKey, value) =>
       `<span>${escHtml(tr(labelKey))} <strong style="color:var(--ink-primary)">${escHtml(value)}</strong></span>`;
-    const modeText = tr(isDownload(job) ? "job.modeDownload" : job.mode === "autosplit" ? "job.modeAutosplit" : "job.modePresplit");
+    const modeText = tr(
+      isDownload(job) ? "job.modeDownload" : job.mode === "release" ? "job.modeRelease" : job.mode === "autosplit" ? "job.modeAutosplit" : "job.modePresplit"
+    );
     const shaText = job.compute_sha256 ? tr(isDownload(job) ? "job.verifySha" : "job.sha256") : tr("job.off");
     const extractText = job.extract ? tr(job.delete_after_extract ? "job.extractYesDelete" : "job.extractYes") : tr("job.off");
 
@@ -1135,6 +1150,359 @@
     el.classList.remove("hidden");
   }
 
+  /* ---------- Suite views (Transfers / Releases) ---------- */
+  function setView(view) {
+    state.view = view === "releases" ? "releases" : "transfers";
+    localStorage.setItem("tf.view", state.view);
+    $("transfersView").classList.toggle("hidden", state.view !== "transfers");
+    $("releasesView").classList.toggle("hidden", state.view !== "releases");
+    document.querySelectorAll(".suite-tab").forEach((b) => {
+      const on = b.dataset.view === state.view;
+      b.classList.toggle("suite-tab--active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (state.view === "releases") {
+      loadReleases();
+    } else if (state.snapshot?.telemetry) {
+      drawSpeedChart(state.snapshot.telemetry.history || [], state.snapshot.telemetry.max_sockets || 16);
+    }
+  }
+
+  /* ---------- Releases ---------- */
+  function fmtClock(ts) {
+    return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—";
+  }
+
+  function showRelNotice(text, ok) {
+    const el = $("relNotice");
+    if (!text) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = text;
+    el.className = `alert ${ok ? "alert--ok" : "alert--error"}`;
+  }
+
+  async function loadReleases() {
+    try {
+      const res = await api("GET", "/api/releases");
+      state.rel.repos = res.repos || [];
+      state.rel.status = res.status || {};
+      renderReleases();
+    } catch (err) {
+      showRelNotice(err.message, false);
+    }
+  }
+
+  function relDefaultLabel() {
+    const st = state.rel.status || {};
+    const name = st.default_channel_title || st.default_channel_id;
+    return name ? tr("rel.defaultNamed", { name }) : tr("rel.defaultNotSet");
+  }
+
+  function renderReleases() {
+    const st = state.rel.status || {};
+    const repos = state.rel.repos;
+    const bits = [trn("rel.watching", repos.filter((r) => r.enabled).length)];
+    bits.push(st.watch_enabled ? tr("rel.every", { min: Math.max(1, Math.round((st.effective_interval_s || 300) / 60)) }) : tr("rel.autoOff"));
+    if (st.last_poll_at) bits.push(tr("rel.lastCheck", { time: fmtClock(st.last_poll_at) }));
+    if (st.rate_limit && st.rate_limit.remaining != null) {
+      bits.push(tr("rel.quota", { left: st.rate_limit.remaining, limit: st.rate_limit.limit }));
+    }
+    if (!st.has_github_token) bits.push(tr("rel.noToken"));
+    $("relStatusLine").textContent = bits.join(" · ");
+    $("btnRelImport").classList.toggle("hidden", !st.releaserelay_found);
+
+    const list = $("relRepoList");
+    if (!repos.length) {
+      list.innerHTML = `
+        <div class="rel-empty" style="grid-column: 1 / -1">
+          <h3>${escHtml(tr("rel.emptyTitle"))}</h3>
+          <p>${escHtml(tr("rel.emptyBody"))}</p>
+          <div class="empty-cta-row">
+            <button class="btn btn--primary" type="button" data-act="add">${escHtml(tr("rel.addRepo"))}</button>
+            ${st.releaserelay_found ? `<button class="btn btn--secondary" type="button" data-act="import">${escHtml(tr("rel.import"))}</button>` : ""}
+          </div>
+        </div>`;
+    } else {
+      const badge = (cls, key) => `<span class="badge ${cls}">${escHtml(tr(key))}</span>`;
+      list.innerHTML = repos
+        .map((r) => {
+          const channel = r.target_channel_id ? r.target_channel_title || r.target_channel_id : relDefaultLabel();
+          const pre = r.prerelease_channel_id ? r.prerelease_channel_title || r.prerelease_channel_id : "";
+          const cls = ["rel-card", r.enabled ? "" : "rel-card--paused", r.last_error ? "rel-card--error" : ""].join(" ");
+          const act = (name, key, style = "btn--ghost") =>
+            `<button class="btn ${style} btn--xs" type="button" data-act="${name}" data-id="${escHtml(r.id)}">${escHtml(tr(key))}</button>`;
+          return `
+            <div class="${cls}">
+              <div class="rel-card-top">
+                <a class="rel-slug" href="https://github.com/${escHtml(r.slug)}/releases" target="_blank" rel="noopener">${escHtml(r.slug)}</a>
+                <div class="rel-badges">
+                  ${r.enabled ? "" : badge("badge--neutral", "rel.paused")}
+                  ${r.watch_stable ? badge("badge--teal", "rel.stable") : ""}
+                  ${r.watch_prereleases ? badge("badge--amber", "rel.beta") : ""}
+                </div>
+              </div>
+              <div class="rel-meta">
+                <span>${escHtml(tr("rel.postsTo"))} <strong>${escHtml(channel)}</strong>${pre ? ` · ${escHtml(tr("rel.betasTo"))} <strong>${escHtml(pre)}</strong>` : ""}</span>
+                <span>${escHtml(tr("rel.files"))} <strong>${escHtml(r.include_globs || "*")}</strong>${r.exclude_globs ? ` · ${escHtml(tr("rel.skips"))} <strong>${escHtml(r.exclude_globs)}</strong>` : ""}</span>
+                <span>${escHtml(tr("rel.latest"))} <strong>${escHtml(r.latest_seen_tag || "—")}</strong> · ${escHtml(tr("rel.checked"))} <strong>${escHtml(fmtClock(r.last_checked_at))}</strong></span>
+                <span>${escHtml(tr("rel.counts", { posted: r.releases_posted || 0, known: r.releases_known || 0 }))}</span>
+              </div>
+              ${r.last_error ? `<div class="rel-error">${escHtml(r.last_error)}</div>` : ""}
+              <div class="rel-actions">
+                ${act("check", "rel.check", "btn--secondary")}
+                ${act("explore", "rel.releases")}
+                ${act("edit", "rel.edit")}
+                ${act("toggle", r.enabled ? "rel.pause" : "rel.resume")}
+                ${act("remove", "rel.remove")}
+              </div>
+            </div>`;
+        })
+        .join("");
+    }
+
+    list.querySelectorAll("[data-act]").forEach((btn) => {
+      btn.onclick = () => relAction(btn.dataset.act, btn.dataset.id);
+    });
+  }
+
+  async function relAction(action, id) {
+    const repo = state.rel.repos.find((r) => r.id === id);
+    showRelNotice("");
+    try {
+      if (action === "add") return openRepoEditor(null);
+      if (action === "import") return importReleaseRelay();
+      if (!repo) return;
+      if (action === "check") {
+        const res = await api("POST", `/api/releases/repos/${id}/check`);
+        showRelNotice(res.queued ? trn("rel.queuedN", res.queued) : tr("rel.nothingNew", { slug: repo.slug }), true);
+      } else if (action === "explore") {
+        return openExplorer(repo);
+      } else if (action === "edit") {
+        return openRepoEditor(repo);
+      } else if (action === "toggle") {
+        await api("PATCH", `/api/releases/repos/${id}`, { enabled: !repo.enabled });
+      } else if (action === "remove") {
+        if (!confirm(tr("rel.confirmRemove", { slug: repo.slug }))) return;
+        await api("DELETE", `/api/releases/repos/${id}`);
+      }
+    } catch (err) {
+      showRelNotice(err.message, false);
+    }
+    loadReleases();
+  }
+
+  async function importReleaseRelay() {
+    showRelNotice("");
+    try {
+      const res = await api("POST", "/api/releases/import", {});
+      showRelNotice(res.summary, true);
+    } catch (err) {
+      showRelNotice(err.message, false);
+    }
+    loadReleases();
+  }
+
+  // Channels you can post to (for the repo and settings pickers).
+  async function fillPostableChannels(selectId, value, title, emptyLabel) {
+    try {
+      const res = await api("GET", "/api/channels");
+      state.rel.channels = res.channels || [];
+    } catch {
+      state.rel.channels = [];
+    }
+    const opts = [`<option value="">${escHtml(emptyLabel)}</option>`];
+    let found = !value;
+    for (const ch of state.rel.channels) {
+      const tag = ch.kind === "channel" ? tr("tag.channel") : ch.kind === "supergroup" ? tr("tag.group") : "";
+      if (ch.id === value) found = true;
+      opts.push(`<option value="${escHtml(ch.id)}" data-title="${escHtml(chatTitle(ch))}">${escHtml(`${tag} ${chatTitle(ch)}`.trim())}</option>`);
+    }
+    if (!found) opts.push(`<option value="${escHtml(value)}" data-title="${escHtml(title || value)}">${escHtml(title || value)}</option>`);
+    $(selectId).innerHTML = opts.join("");
+    $(selectId).value = value || "";
+  }
+
+  const selectedTitle = (selectId) => {
+    const sel = $(selectId);
+    const opt = sel.options[sel.selectedIndex];
+    return sel.value && opt ? opt.dataset.title || opt.textContent.trim() : "";
+  };
+
+  async function openRepoEditor(repo) {
+    state.rel.editingId = repo ? repo.id : null;
+    $("relRepoTitle").dataset.i18n = repo ? "relRepo.editTitle" : "relRepo.addTitle";
+    $("relRepoTitle").textContent = tr($("relRepoTitle").dataset.i18n);
+    $("relSlug").value = repo ? repo.slug : "";
+    $("relSlug").disabled = Boolean(repo);
+    $("relInclude").value = repo ? repo.include_globs : "";
+    $("relExclude").value = repo ? repo.exclude_globs : "";
+    $("relStable").checked = repo ? repo.watch_stable : true;
+    $("relPre").checked = repo ? repo.watch_prereleases : false;
+    $("relNotes").checked = repo ? repo.post_notes : true;
+    $("relVerify").checked = repo ? repo.verify_sha256 : true;
+    $("relEnabled").checked = repo ? repo.enabled : true;
+    $("relPreviewBox").classList.add("hidden");
+    $("relRepoError").classList.add("hidden");
+    $("relRepoOverlay").classList.remove("hidden");
+    $("relRepoOverlay").setAttribute("aria-hidden", "false");
+    await fillPostableChannels("relChannel", repo?.target_channel_id || "", repo?.target_channel_title, relDefaultLabel());
+    await fillPostableChannels("relPreChannel", repo?.prerelease_channel_id || "", repo?.prerelease_channel_title, tr("rel.sameAsAbove"));
+  }
+
+  async function saveRepo() {
+    const err = $("relRepoError");
+    err.classList.add("hidden");
+    const payload = {
+      include_globs: $("relInclude").value.trim(),
+      exclude_globs: $("relExclude").value.trim(),
+      watch_stable: $("relStable").checked,
+      watch_prereleases: $("relPre").checked,
+      post_notes: $("relNotes").checked,
+      verify_sha256: $("relVerify").checked,
+      enabled: $("relEnabled").checked,
+      target_channel_id: $("relChannel").value,
+      target_channel_title: selectedTitle("relChannel"),
+      prerelease_channel_id: $("relPreChannel").value,
+      prerelease_channel_title: selectedTitle("relPreChannel"),
+    };
+    $("btnRelRepoSave").disabled = true;
+    try {
+      if (state.rel.editingId) {
+        await api("PATCH", `/api/releases/repos/${state.rel.editingId}`, payload);
+      } else {
+        payload.slug = $("relSlug").value.trim();
+        const res = await api("POST", "/api/releases/repos", payload);
+        showRelNotice(tr("rel.added", { slug: res.repo.slug }), true);
+      }
+      closeOverlay("relRepoOverlay");
+      loadReleases();
+    } catch (e) {
+      err.textContent = e.message;
+      err.classList.remove("hidden");
+    } finally {
+      $("btnRelRepoSave").disabled = false;
+    }
+  }
+
+  async function previewRepo() {
+    const box = $("relPreviewBox");
+    const err = $("relRepoError");
+    err.classList.add("hidden");
+    try {
+      const res = await api("POST", "/api/releases/preview", {
+        slug: $("relSlug").value.trim(),
+        include_globs: $("relInclude").value.trim(),
+        exclude_globs: $("relExclude").value.trim(),
+      });
+      box.classList.remove("hidden");
+      if (!res.release) {
+        box.innerHTML = `<div class="muted small">${escHtml(tr("relRepo.noReleases"))}</div>`;
+        return;
+      }
+      const matched = res.assets.filter((a) => a.matched);
+      const reasons = { matched: "relRepo.willPost", excluded: "relRepo.excluded", "no include match": "relRepo.noMatch" };
+      box.innerHTML = `
+        <div class="scan-summary">
+          <strong>${escHtml(tr("relRepo.previewOf", { tag: res.release.tag_name }))}</strong>
+          <span class="mono-dim">${escHtml(tr("relRepo.previewCount", { n: matched.length, total: res.assets.length }))}</span>
+        </div>
+        ${res.assets
+          .map(
+            (a) => `
+          <div class="rel-preview-row ${a.matched ? "" : "rel-preview-row--miss"}">
+            <span>${escHtml(a.name)}</span><span>${escHtml(a.size_human)}</span><span>${escHtml(tr(reasons[a.reason] || "relRepo.noMatch"))}</span>
+          </div>`
+          )
+          .join("") || `<div class="muted small">${escHtml(tr("relRepo.noAssets"))}</div>`}`;
+    } catch (e) {
+      err.textContent = e.message;
+      err.classList.remove("hidden");
+    }
+  }
+
+  async function openExplorer(repo) {
+    state.rel.exploring = repo;
+    $("relExplorerSub").textContent = repo.slug;
+    $("relExplorerError").classList.add("hidden");
+    $("relExplorerList").innerHTML = `<div class="muted small">${escHtml(tr("relEx.loading"))}</div>`;
+    $("relExplorerOverlay").classList.remove("hidden");
+    $("relExplorerOverlay").setAttribute("aria-hidden", "false");
+    try {
+      const res = await api("GET", `/api/releases/repos/${repo.id}/releases`);
+      const rows = res.releases || [];
+      const statusText = (s) => (["new", "seen", "skipped", "queued"].includes(s) ? tr(`relStatus.${s}`) : statusLabel(s));
+      $("relExplorerList").innerHTML =
+        rows
+          .map(
+            (r) => `
+          <div class="rel-ex-row">
+            <div>
+              <div class="rel-ex-tag">${escHtml(r.tag_name)} ${r.prerelease ? `<span class="badge badge--amber">${escHtml(tr("rel.beta"))}</span>` : ""}</div>
+              <div class="muted small">${escHtml(r.name || "")} · ${escHtml(r.published_at ? new Date(r.published_at).toLocaleDateString() : "")}</div>
+            </div>
+            <span class="mono-dim small">${escHtml(tr("relEx.files", { n: r.matched_count, size: fmtBytes(r.matched_bytes) }))}</span>
+            <span class="badge ${statusBadgeClass(r.status)}">${escHtml(statusText(r.status))}</span>
+            <div class="rel-ex-actions">
+              <button class="btn btn--primary btn--xs" type="button" data-post="${r.id}">${escHtml(tr("relEx.post"))}</button>
+              <button class="btn btn--ghost btn--xs" type="button" data-dry="${r.id}">${escHtml(tr("relEx.dryRun"))}</button>
+            </div>
+          </div>`
+          )
+          .join("") || `<div class="muted small">${escHtml(tr("relEx.none"))}</div>`;
+      $("relExplorerList").querySelectorAll("[data-post],[data-dry]").forEach((btn) => {
+        btn.onclick = () => postRelease(repo, Number(btn.dataset.post || btn.dataset.dry), Boolean(btn.dataset.dry));
+      });
+    } catch (err) {
+      $("relExplorerList").innerHTML = "";
+      $("relExplorerError").textContent = err.message;
+      $("relExplorerError").classList.remove("hidden");
+    }
+  }
+
+  async function postRelease(repo, releaseId, dryRun) {
+    try {
+      const res = await api("POST", `/api/releases/repos/${repo.id}/post`, { release_id: releaseId, dry_run: dryRun });
+      state.selectedJobId = res.job.id;
+      showRelNotice(tr("rel.postQueued", { name: res.job.name }), true);
+      openExplorer(repo);
+    } catch (err) {
+      $("relExplorerError").textContent = err.message;
+      $("relExplorerError").classList.remove("hidden");
+    }
+  }
+
+  async function openRelSettings() {
+    $("relSettingsMsg").classList.add("hidden");
+    $("relSettingsOverlay").classList.remove("hidden");
+    $("relSettingsOverlay").setAttribute("aria-hidden", "false");
+    const cfg = await api("GET", "/api/settings");
+    $("relPollMinutes").value = cfg.release_poll_minutes || 5;
+    $("relWatchEnabled").checked = cfg.release_watch_enabled !== false;
+    $("relToken").value = "";
+    $("relToken").placeholder = cfg.has_github_token ? tr("relSet.tokenSaved") : "ghp_…";
+    await fillPostableChannels("relDefaultChannel", cfg.release_default_channel_id || "", cfg.release_default_channel_title, tr("rel.notSet"));
+  }
+
+  async function saveRelSettings() {
+    const body = {
+      release_default_channel_id: $("relDefaultChannel").value,
+      release_default_channel_title: selectedTitle("relDefaultChannel"),
+      release_poll_minutes: Number($("relPollMinutes").value) || 5,
+      release_watch_enabled: $("relWatchEnabled").checked,
+    };
+    if ($("relToken").value.trim()) body.github_token = $("relToken").value.trim();
+    try {
+      await api("PUT", "/api/settings", body);
+      showAlert("relSettingsMsg", tr("relSet.saved"), true);
+      $("relToken").value = "";
+      loadReleases();
+    } catch (err) {
+      showAlert("relSettingsMsg", err.message, false);
+    }
+  }
+
   /* ---------- Language ---------- */
   // Re-draw everything built by this script in the current language. (Static page
   // text is handled by I18N.apply(); server event messages stay in English.)
@@ -1154,6 +1522,7 @@
     updatePlannedSockets();
     updateDlSelectionLabel();
     if (!$("dlFilesBox").classList.contains("hidden")) renderDlFiles();
+    if (state.view === "releases") renderReleases();
     // Chat lists include the translated "Saved Messages" entry: rebuild them if loaded.
     if (state.channels.length) loadChannels(false);
     if ($("dlChatSelect").options.length > 1) loadDlChats(false);
@@ -1166,6 +1535,31 @@
         if (I18N.setLang(b.dataset.lang)) refreshLanguage();
       };
     });
+
+    document.querySelectorAll(".suite-tab").forEach((b) => {
+      b.onclick = () => setView(b.dataset.view);
+    });
+    $("btnRelAdd").onclick = () => openRepoEditor(null);
+    $("btnRelImport").onclick = importReleaseRelay;
+    $("btnRelSettings").onclick = openRelSettings;
+    $("btnRelCheckAll").onclick = async () => {
+      showRelNotice("");
+      try {
+        const res = await api("POST", "/api/releases/check");
+        showRelNotice(res.queued ? trn("rel.queuedN", res.queued) : tr("rel.nothingNewAll"), true);
+      } catch (err) {
+        showRelNotice(err.message, false);
+      }
+      loadReleases();
+    };
+    $("btnRelRepoSave").onclick = saveRepo;
+    $("btnRelPreview").onclick = previewRepo;
+    $("btnRelSettingsSave").onclick = saveRelSettings;
+    // Keep the Releases view current (posted counts, last check) while it's open.
+    setInterval(() => {
+      const busy = document.querySelector(".overlay:not(.hidden)");
+      if (state.view === "releases" && !busy) loadReleases();
+    }, 15000);
 
     $("btnOpenComposer").onclick = openComposer;
     $("btnOpenSettings").onclick = openSettings;
@@ -1307,5 +1701,6 @@
   I18N.apply();
   bindEvents();
   refreshLanguage();
+  setView(localStorage.getItem("tf.view") || "transfers");
   connectWs();
 })();

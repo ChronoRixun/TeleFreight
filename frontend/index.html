@@ -23,6 +23,11 @@
         </div>
       </div>
 
+      <nav class="suite-nav" role="tablist" data-i18n-aria="nav.label" aria-label="Sections">
+        <button type="button" class="suite-tab" data-view="transfers" role="tab" data-i18n="nav.transfers">Transfers</button>
+        <button type="button" class="suite-tab" data-view="releases" role="tab" data-i18n="nav.releases">Releases</button>
+      </nav>
+
       <div class="rail-telemetry">
         <div id="accountPill" class="status-pill status-pill--offline" role="button" tabindex="0" data-i18n-title="rail.accountTitle" title="Configure Telegram account">
           <span class="dot"></span>
@@ -47,8 +52,26 @@
       </div>
     </header>
 
+    <!-- Releases view (GitHub release watcher) -->
+    <main id="releasesView" class="releases-view hidden">
+      <div class="rel-head">
+        <div>
+          <h2 data-i18n="rel.title">GitHub Releases</h2>
+          <p id="relStatusLine" class="mono-dim small"></p>
+        </div>
+        <div class="rel-head-actions">
+          <button id="btnRelImport" class="btn btn--ghost btn--sm hidden" type="button" data-i18n="rel.import">Import from ReleaseRelay</button>
+          <button id="btnRelSettings" class="btn btn--ghost btn--sm" type="button" data-i18n="rel.settings">Releases Settings</button>
+          <button id="btnRelCheckAll" class="btn btn--secondary btn--sm" type="button" data-i18n="rel.checkNow">Check Now</button>
+          <button id="btnRelAdd" class="btn btn--primary btn--sm" type="button" data-i18n="rel.addRepo">+ Add Repo</button>
+        </div>
+      </div>
+      <div id="relNotice" class="alert hidden"></div>
+      <div id="relRepoList" class="rel-repo-grid"></div>
+    </main>
+
     <!-- Main Asymmetric Command Workspace -->
-    <main class="workspace">
+    <main class="workspace" id="transfersView">
       <!-- Left Rail: Jobs Roster -->
       <aside class="roster-panel">
         <div class="panel-header">
@@ -367,6 +390,125 @@
     </div>
   </div>
 
+  <!-- Slide-over: Add / Edit a watched GitHub repo -->
+  <div id="relRepoOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="relRepoTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="relRepoTitle" data-i18n="relRepo.addTitle">Watch a GitHub Repo</h2>
+          <p class="muted" data-i18n="relRepo.subtitle">New releases are posted to Telegram automatically: an announcement with the release notes, then the files.</p>
+        </div>
+        <button class="icon-btn" data-close="relRepoOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <div class="form-grid">
+          <div class="field field--full">
+            <label for="relSlug" data-i18n="relRepo.slug">GitHub Repo</label>
+            <input id="relSlug" type="text" class="mono" placeholder="owner/repo  or  https://github.com/owner/repo" />
+          </div>
+          <div class="field">
+            <label for="relInclude" data-i18n="relRepo.include">Files to post (patterns)</label>
+            <input id="relInclude" type="text" class="mono" placeholder="*.zip, *.7z" />
+            <span class="hint" data-i18n="relRepo.includeHint">Empty = every file. Separate patterns with commas.</span>
+          </div>
+          <div class="field">
+            <label for="relExclude" data-i18n="relRepo.exclude">Files to skip (patterns)</label>
+            <input id="relExclude" type="text" class="mono" placeholder="*-source-*, *.json" />
+          </div>
+        </div>
+        <div class="mt-sm">
+          <button id="btnRelPreview" class="btn btn--secondary btn--sm" type="button" data-i18n="relRepo.preview">Preview on the Latest Release</button>
+        </div>
+        <div id="relPreviewBox" class="scan-box hidden"></div>
+
+        <div class="sub-panel">
+          <div class="sub-panel-title" data-i18n="relRepo.whereTitle">Where to Post</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="relChannel" data-i18n="relRepo.channel">Channel</label>
+              <select id="relChannel"></select>
+            </div>
+            <div class="field">
+              <label for="relPreChannel" data-i18n="relRepo.preChannel">Channel for betas</label>
+              <select id="relPreChannel"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="sub-panel">
+          <div class="sub-panel-title" data-i18n="relRepo.optionsTitle">Options</div>
+          <div class="checkbox-grid">
+            <label class="checkbox-row"><input id="relStable" type="checkbox" checked /><span data-i18n="relRepo.stable">Post stable releases</span></label>
+            <label class="checkbox-row"><input id="relPre" type="checkbox" /><span data-i18n="relRepo.pre">Post betas (pre-releases)</span></label>
+            <label class="checkbox-row"><input id="relNotes" type="checkbox" checked /><span data-i18n="relRepo.notes">Post an announcement with the release notes first</span></label>
+            <label class="checkbox-row"><input id="relVerify" type="checkbox" checked /><span data-i18n="relRepo.verify">Check files against the release's SHA-256 list, if it has one</span></label>
+            <label class="checkbox-row"><input id="relEnabled" type="checkbox" checked /><span data-i18n="relRepo.enabled">Watching (untick to pause this repo)</span></label>
+          </div>
+          <p class="hint mt-xs" data-i18n="relRepo.firstAddNote">When you add a repo, its existing releases are marked as already seen, so nothing old is posted. Use Releases on the repo's card to post an older one.</p>
+        </div>
+        <div id="relRepoError" class="alert alert--error hidden"></div>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn btn--ghost" data-close="relRepoOverlay" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="btnRelRepoSave" class="btn btn--primary" type="button" data-i18n="relRepo.save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over: Release Explorer (post older releases) -->
+  <div id="relExplorerOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer drawer--wide" role="dialog" aria-labelledby="relExplorerTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="relExplorerTitle" data-i18n="relEx.title">Releases</h2>
+          <p id="relExplorerSub" class="muted"></p>
+        </div>
+        <button class="icon-btn" data-close="relExplorerOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <div id="relExplorerList" class="rel-ex-list"></div>
+        <div id="relExplorerError" class="alert alert--error hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-over: Releases settings -->
+  <div id="relSettingsOverlay" class="overlay hidden" aria-hidden="true">
+    <div class="drawer" role="dialog" aria-labelledby="relSettingsTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="relSettingsTitle" data-i18n="relSet.title">Releases Settings</h2>
+        </div>
+        <button class="icon-btn" data-close="relSettingsOverlay" type="button" data-i18n-aria="common.close" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <div class="sub-panel">
+          <div class="field">
+            <label for="relDefaultChannel" data-i18n="relSet.defaultChannel">Default channel</label>
+            <select id="relDefaultChannel"></select>
+            <span class="hint" data-i18n="relSet.defaultChannelHint">Used by repos that don't have their own channel.</span>
+          </div>
+          <div class="form-grid mt-sm">
+            <div class="field">
+              <label for="relPollMinutes" data-i18n="relSet.poll">Check every (minutes)</label>
+              <input id="relPollMinutes" type="number" min="1" max="1440" value="5" class="mono" />
+            </div>
+            <div class="field">
+              <label for="relToken" data-i18n="relSet.token">GitHub token (optional)</label>
+              <input id="relToken" type="password" class="mono" autocomplete="off" />
+            </div>
+          </div>
+          <p class="hint mt-xs" data-i18n="relSet.tokenHint">Without a token GitHub allows 60 checks an hour, so with many repos checks are spaced out. A token (no permissions needed for public repos) raises that to 5,000 and lets you watch private repos.</p>
+          <label class="checkbox-row mt-sm"><input id="relWatchEnabled" type="checkbox" checked /><span data-i18n="relSet.watch">Check for new releases automatically</span></label>
+          <div class="mt-sm">
+            <button id="btnRelSettingsSave" class="btn btn--primary btn--sm" type="button" data-i18n="relSet.save">Save</button>
+          </div>
+          <div id="relSettingsMsg" class="alert hidden mt-sm"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Local Filesystem Browser -->
   <div id="fsOverlay" class="overlay hidden" aria-hidden="true">
     <div class="modal" role="dialog" aria-labelledby="fsTitle">
@@ -405,6 +547,7 @@
           <p class="muted small" data-i18n-html="settings.credsHelp">
             Register an app at <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> to get your personal MTProto API ID and API Hash. Stored locally in <code>data\config.json</code> in the TeleFreight folder.
           </p>
+          <p class="hint mt-xs" data-i18n-html="settings.credsReuse"><strong>Already made an app there?</strong> Reuse its API ID and Hash. Telegram allows one app per account, and one app works for every tool you use.</p>
           <div class="form-grid mt-sm">
             <div class="field">
               <label for="cfgApiId" data-i18n="settings.apiId">API ID</label>

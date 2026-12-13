@@ -13,12 +13,18 @@ from fastapi.staticfiles import StaticFiles
 from .config import BASE_DIR, load_config, save_config, setup_logging
 from .coordinator import UploadCoordinator
 from .db import Database
+from .github import GitHubError
+from .releases import ReleaseManager
 from .models import (
     AuthCredentialsRequest,
     AuthStartRequest,
     AuthVerifyRequest,
     CreateDownloadRequest,
     CreateJobRequest,
+    ImportReleaseRelayRequest,
+    PostReleaseRequest,
+    ReleasePreviewRequest,
+    ReleaseRepoRequest,
     ScanSourceRequest,
     SettingsUpdate,
     TuneJobRequest,
@@ -31,6 +37,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 db = Database()
 tg = TelegramManager()
 coordinator = UploadCoordinator(db, tg)
+releases = ReleaseManager(db, coordinator)
 
 
 @asynccontextmanager
@@ -39,7 +46,9 @@ async def lifespan(_app: FastAPI):
     await db.connect()
     await tg.startup()
     await coordinator.start()
+    await releases.start()
     yield
+    await releases.stop()
     await coordinator.stop()
     await tg.shutdown()
     await db.close()
@@ -74,14 +83,20 @@ async def get_settings() -> dict[str, Any]:
         f"{raw_hash[:4]}…{raw_hash[-4:]}" if len(raw_hash) >= 10 else ("***" if raw_hash else "")
     )
     masked.pop("api_hash", None)
+    masked["has_github_token"] = bool(cfg.get("github_token"))
+    masked.pop("github_token", None)
     return masked
 
 
 @app.put("/api/settings")
 async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "github_token" in updates:
+        updates["github_token"] = updates["github_token"].strip()
     save_config(updates)
     await coordinator.emit_event("info", f"Updated settings: {', '.join(updates.keys())}")
+    if any(k.startswith("release_") or k == "github_token" for k in updates):
+        releases.wake()  # apply new watcher settings right away
     return await get_settings()
 
 
@@ -183,6 +198,90 @@ async def create_download(req: CreateDownloadRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------- Releases (GitHub release watcher) ----------
+
+def _release_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/releases")
+async def releases_overview() -> dict[str, Any]:
+    repos = await releases.list_repos()
+    return {"repos": repos, "status": releases.status(len([r for r in repos if r["enabled"]]))}
+
+
+@app.post("/api/releases/repos")
+async def releases_add_repo(req: ReleaseRepoRequest) -> dict[str, Any]:
+    if not req.slug:
+        raise HTTPException(status_code=400, detail="Enter a GitHub repo (owner/repo or its link).")
+    try:
+        return {"repo": await releases.add_repo(req.model_dump())}
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.patch("/api/releases/repos/{repo_id}")
+async def releases_update_repo(repo_id: str, req: ReleaseRepoRequest) -> dict[str, Any]:
+    repo = await releases.update_repo(repo_id, req.model_dump())
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    return {"repo": repo}
+
+
+@app.delete("/api/releases/repos/{repo_id}")
+async def releases_delete_repo(repo_id: str) -> dict[str, Any]:
+    await releases.delete_repo(repo_id)
+    return {"deleted": repo_id}
+
+
+@app.post("/api/releases/repos/{repo_id}/check")
+async def releases_check_repo(repo_id: str) -> dict[str, Any]:
+    repo = await releases.get_repo(repo_id)
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    try:
+        return {"queued": await releases.poll_repo(repo)}
+    except GitHubError as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/check")
+async def releases_check_all() -> dict[str, Any]:
+    return {"queued": await releases.poll_all()}
+
+
+@app.get("/api/releases/repos/{repo_id}/releases")
+async def releases_explore(repo_id: str) -> dict[str, Any]:
+    try:
+        return {"releases": await releases.explore(repo_id)}
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/repos/{repo_id}/post")
+async def releases_post(repo_id: str, req: PostReleaseRequest) -> dict[str, Any]:
+    try:
+        return {"job": await releases.post_release(repo_id, req.release_id, dry_run=req.dry_run)}
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/preview")
+async def releases_preview(req: ReleasePreviewRequest) -> dict[str, Any]:
+    try:
+        return await releases.preview(req.slug, req.include_globs, req.exclude_globs)
+    except (ValueError, GitHubError) as exc:
+        raise _release_error(exc)
+
+
+@app.post("/api/releases/import")
+async def releases_import(req: ImportReleaseRelayRequest) -> dict[str, Any]:
+    try:
+        return await releases.import_releaserelay(req.folder)
+    except ValueError as exc:
+        raise _release_error(exc)
 
 
 # ---------- Local Filesystem Browser & Scanner ----------

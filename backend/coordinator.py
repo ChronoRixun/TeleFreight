@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import math
 import os
@@ -34,6 +35,14 @@ from .downloader import (
     safe_filename,
     unique_path,
     volumes_of,
+)
+from .github import (
+    GitHubClient,
+    find_checksum_asset,
+    format_asset_caption_html,
+    format_release_header_html,
+    match_asset_filters,
+    parse_sha256sums,
 )
 from .models import CreateDownloadRequest, CreateJobRequest, TuneJobRequest
 from .mtproto_pool import (
@@ -76,6 +85,9 @@ STEP_UP_QUIET_S = 600.0
 
 # Log a notice when connections are busy but no data has moved for this long.
 STALL_NOTICE_S = 20.0
+
+# Job kinds whose files TeleFreight creates in the staging folder (and may delete).
+STAGED_MODES = ("autosplit", "release")
 
 # All sockets stuck in one download stall time out within moments of each other;
 # treat timeouts this close together as one stall (one step-down).
@@ -153,6 +165,7 @@ class UploadCoordinator:
         self.db = db
         self.tg = tg
         self.flood_gate = SharedFloodGate()
+        self.gh = GitHubClient()
         self.global_meter = SpeedMeter(window_s=3.0)
         self._pool: MTProtoUploadPool | None = None
         # Download sockets, one pool per data centre the files live on.
@@ -404,7 +417,7 @@ class UploadCoordinator:
         if rt:
             rt.pause_event.clear()
         job = await self.db.get_job(job_id, include_parts=False)
-        if job and job["status"] in ("running", "queued", "flood_wait", "splitting", "hashing", "extracting"):
+        if job and job["status"] in ("running", "queued", "flood_wait", "splitting", "hashing", "extracting", "fetching"):
             await self.db.update_job(job_id, status="paused")
             await self.emit_event("info", f"Paused job '{job['name']}'", job_id=job_id)
         await self._push_snapshot()
@@ -486,7 +499,7 @@ class UploadCoordinator:
             if removed_parts:
                 await self.emit_event("info", f"Removed {removed_parts} unfinished download file(s)")
 
-        if job and job["mode"] == "autosplit" and job.get("staging_path"):
+        if job and job["mode"] in STAGED_MODES and job.get("staging_path"):
             stage = Path(job["staging_path"])
             if stage.name == job_id:
                 removed = await asyncio.to_thread(
@@ -664,6 +677,13 @@ class UploadCoordinator:
                 job = await self.db.get_job(job_id, include_parts=True)
                 assert job is not None
 
+            # Step 1b: Release jobs download (and check, and if needed split) the
+            # release's files from GitHub; after that they upload like any other job.
+            if job["mode"] == "release" and not job["parts"]:
+                await self._prepare_release(job_id, rt)
+                job = await self.db.get_job(job_id, include_parts=True)
+                assert job is not None
+
             # Step 2: Optional SHA-256 hashing pass
             if job["compute_sha256"]:
                 need_hash = [p for p in job["parts"] if not p.get("sha256")]
@@ -692,6 +712,10 @@ class UploadCoordinator:
                 self._check_part_sizes(job["parts"])
                 target_entity = await self.tg.resolve_target(job["target_channel_id"])
                 pool = self._get_pool()
+
+            if job["mode"] == "release":
+                # The announcement goes first, so the files appear under it.
+                await self._post_release_header(job_id, job, target_entity, dry_run)
 
             await self._set_phase(job_id, rt, "running")
             parts = job["parts"]
@@ -895,18 +919,22 @@ class UploadCoordinator:
 
                     await self.db.update_part(part["id"], status="committing")
 
-                    caption = _format_caption(
-                        template=job["caption_template"],
-                        job_name=job["name"],
-                        part_index=expected_idx,
-                        total_parts=total_parts,
-                        width=width,
-                        filename=part["filename"],
-                        size_bytes=part["size_bytes"],
-                        sha256=part.get("sha256") or "",
-                    )
+                    if job["mode"] == "release":
+                        caption = _release_caption(job, part)
+                    else:
+                        caption = _format_caption(
+                            template=job["caption_template"],
+                            job_name=job["name"],
+                            part_index=expected_idx,
+                            total_parts=total_parts,
+                            width=width,
+                            filename=part["filename"],
+                            size_bytes=part["size_bytes"],
+                            sha256=part.get("sha256") or "",
+                        )
 
                     msg_id = await self._commit_part_with_retry(
+                        parse_mode="html" if job["mode"] == "release" else None,
                         job_id=job_id,
                         part=part,
                         input_handle=input_handle,
@@ -932,7 +960,7 @@ class UploadCoordinator:
                     )
 
                     # Optional cleanup of confirmed staging volume to save disk space
-                    if job["cleanup_staging"] and job["mode"] == "autosplit" and not dry_run:
+                    if job["cleanup_staging"] and job["mode"] in STAGED_MODES and not dry_run:
                         try:
                             Path(part["file_path"]).unlink(missing_ok=True)
                         except OSError:
@@ -967,7 +995,7 @@ class UploadCoordinator:
                 await self._post_manifest(job_id, target_entity, dry_run)
 
             # Clean up empty staging folder if requested
-            if job["cleanup_staging"] and job["mode"] == "autosplit" and job.get("staging_path") and not dry_run:
+            if job["cleanup_staging"] and job["mode"] in STAGED_MODES and job.get("staging_path") and not dry_run:
                 shutil.rmtree(job["staging_path"], ignore_errors=True)
 
             await self.db.update_job(
@@ -1392,6 +1420,207 @@ class UploadCoordinator:
             "info", f"All {len(targets)} file(s) match the .sha256 checksums.", job_id=job_id
         )
 
+    # ------------------------------------------------------------------ releases
+
+    async def create_release_job(
+        self,
+        repo: dict[str, Any],
+        release: dict[str, Any],
+        target_id: str,
+        target_title: str,
+        history_id: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Queue a job that posts one GitHub release (header + its matching files)."""
+        cfg = load_config()
+        slug, tag = repo["slug"], str(release.get("tag_name") or "")
+        matched, _ = match_asset_filters(release.get("assets") or [], repo["include_globs"], repo["exclude_globs"])
+        meta = {
+            "repo_id": repo["id"],
+            "repo_slug": slug,
+            "release_id": int(release["id"]),
+            "history_id": history_id,
+            "tag": tag,
+            "prerelease": bool(release.get("prerelease")),
+            "post_notes": bool(repo["post_notes"]),
+            "verify_sha256": bool(repo["verify_sha256"]),
+            "include_globs": repo["include_globs"],
+            "exclude_globs": repo["exclude_globs"],
+        }
+        job = await self.db.create_job(
+            {
+                "name": f"{slug} {tag}",
+                "mode": "release",
+                "source_path": f"https://github.com/{slug}/releases/tag/{tag}",
+                "target_channel_id": target_id,
+                "target_channel_title": target_title or target_id,
+                "caption_template": "",
+                "status": "queued",
+                "total_bytes": sum(a["size"] for a in matched),
+                "workers_per_file": int(cfg.get("default_workers_per_file", 8)),
+                "parallel_files": int(cfg.get("default_parallel_files", 2)),
+                "commit_cooldown_s": float(cfg.get("commit_cooldown_s", 3.0)),
+                "compute_sha256": False,  # releases check against the release's own SHA256SUMS instead
+                "post_manifest": False,
+                "cleanup_staging": True,  # downloaded files are deleted once posted
+                "dry_run": dry_run,
+                "meta": json.dumps(meta),
+            }
+        )
+        stage_root = Path(cfg.get("staging_dir") or STAGING_DIR)
+        await self.db.update_job(job["id"], staging_path=str(stage_root / job["id"]))
+        tag_note = "[DRY RUN] " if dry_run else ""
+        await self.emit_event(
+            "info",
+            f"{tag_note}Queued release {slug} {tag}: {len(matched)} file(s), "
+            f"{human_bytes(sum(a['size'] for a in matched))} -> {target_title or target_id}",
+            job_id=job["id"],
+        )
+        await self._maybe_schedule_next()
+        await self._push_snapshot()
+        full = await self.db.get_job(job["id"])
+        assert full is not None
+        return full
+
+    async def _prepare_release(self, job_id: str, rt: JobRuntime) -> None:
+        """Download the release's matching files from GitHub into the job's staging
+        folder, check them against the release's checksum list, split any file that's
+        over the account's limit, and add them as the job's parts."""
+        job = await self.db.get_job(job_id, include_parts=False)
+        assert job is not None
+        meta = json.loads(job["meta"] or "{}")
+        slug, tag = meta["repo_slug"], meta["tag"]
+        release = await self.gh.fetch_release(slug, meta["release_id"])
+        matched, annotated = match_asset_filters(release.get("assets") or [], meta["include_globs"], meta["exclude_globs"])
+        cfg = load_config()
+        meta["header_html"] = format_release_header_html(
+            slug, release, matched, max_notes_chars=int(cfg.get("release_max_notes_chars", 2800))
+        )
+        meta["prerelease"] = bool(release.get("prerelease"))
+        if not matched:
+            meta["assets"] = []
+            await self.db.update_job(job_id, meta=json.dumps(meta), total_bytes=0)
+            await self.emit_event("info", f"{slug} {tag} has no files matching the repo's patterns; posting the announcement only.", job_id=job_id)
+            return
+
+        stage = Path(job["staging_path"] or (STAGING_DIR / job_id))
+        total = sum(a["size"] for a in matched)
+        limit = self.tg.max_file_bytes
+        needs_split = any(a["size"] > limit for a in matched)
+        check_staging_space(stage, total * (2 if needs_split else 1))
+        seven = cfg.get("seven_zip_path")
+        if needs_split and (not seven or not Path(seven).is_file()):
+            raise RuntimeError(
+                f"{slug} {tag} has a file over your {human_bytes(limit)} Telegram limit and needs 7-Zip to split it. "
+                "Install 7-Zip or set 7z.exe in Account & Engine, then press Resume."
+            )
+
+        expected: dict[str, str] = {}
+        if meta["verify_sha256"]:
+            sums = find_checksum_asset(annotated)
+            if sums:
+                try:
+                    expected = parse_sha256sums(await self.gh.fetch_text_asset(sums))
+                except Exception as exc:
+                    await self.emit_event("warn", f"Couldn't read {sums['name']}: {exc}", job_id=job_id)
+
+        await self._set_phase(job_id, rt, "fetching")
+        await self.emit_event("info", f"Downloading {len(matched)} file(s) of {slug} {tag} from GitHub...", job_id=job_id)
+        loop = asyncio.get_running_loop()
+        got = [0]
+
+        def on_bytes(n: int) -> None:  # called from the download thread
+            got[0] = max(0, got[0] + n)
+            rt.split_pct = min(100, int(got[0] * 100 / max(1, total)))
+            if n > 0:
+                loop.call_soon_threadsafe(self.global_meter.record, n)
+
+        assets_meta: list[dict[str, Any]] = []
+        parts_to_add: list[dict[str, Any]] = []
+        for asset in matched:
+            name = safe_filename(asset["name"], f"asset_{asset.get('id')}")
+            rt.split_line = name
+            dest = stage / name
+            await self.gh.download_asset(asset, dest, on_bytes=on_bytes, cancel_event=rt.cancel_event, pause_event=rt.pause_event)
+            if rt.cancel_event.is_set():
+                raise asyncio.CancelledError()
+
+            info: dict[str, Any] = {"name": name, "size": asset["size"], "sha256": "", "verified": False}
+            if meta["verify_sha256"]:
+                digest = await compute_sha256(dest, rt.cancel_event, rt.pause_event)
+                info["sha256"] = digest
+                want = expected.get(asset["name"].lower())
+                if want and want != digest:
+                    dest.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"{asset['name']} doesn't match the release's checksum (got {digest[:16]}…, expected {want[:16]}…). "
+                        "Deleted it; press Resume to download it again."
+                    )
+                info["verified"] = bool(want)
+
+            if asset["size"] > limit:
+                await self.emit_event(
+                    "info", f"{name} is over your {human_bytes(limit)} limit; splitting it with 7-Zip...", job_id=job_id
+                )
+                volumes = await run_7z_split(
+                    seven_zip_path=seven, source_path=str(dest), output_dir=stage / f"{name}.parts",
+                    archive_base_name=name, volume_mb=self.tg.safe_split_mb, compression_level=0,
+                    cancel_event=rt.cancel_event, pause_event=rt.pause_event,
+                )
+                dest.unlink(missing_ok=True)
+                info["volumes"] = [v.name for v in volumes]
+                files = volumes
+            else:
+                files = [dest]
+            for f in files:
+                sz = f.stat().st_size
+                parts_to_add.append({
+                    "part_index": len(parts_to_add) + 1, "file_path": str(f), "filename": f.name,
+                    "size_bytes": sz, "total_chunks": calc_total_chunks(sz),
+                })
+            assets_meta.append(info)
+
+        meta["assets"] = assets_meta
+        await self.db.update_job(job_id, meta=json.dumps(meta))
+        await self.db.add_parts(job_id, parts_to_add)
+        verified = sum(1 for a in assets_meta if a["verified"])
+        note = f", {verified} verified against the release's SHA-256 list" if verified else ""
+        await self.emit_event("info", f"Downloaded {len(assets_meta)} file(s) of {slug} {tag}{note}.", job_id=job_id)
+
+    async def _post_release_header(self, job_id: str, job: dict[str, Any], target_entity: Any, dry_run: bool) -> None:
+        meta = json.loads(job.get("meta") or "{}")
+        if not meta.get("post_notes") or meta.get("header_msg_id") or not meta.get("header_html"):
+            return
+        if dry_run:
+            msg_id = 5000
+        else:
+            assert self.tg.client is not None
+            for attempt in range(1, 6):
+                try:
+                    msg = await self.tg.client.send_message(
+                        target_entity, meta["header_html"], parse_mode="html", link_preview=False
+                    )
+                    msg_id = int(msg.id)
+                    break
+                except errors.FloodWaitError as exc:
+                    await asyncio.sleep(exc.seconds + 1)
+                except errors.RPCError:
+                    if attempt == 5:
+                        raise
+                    await asyncio.sleep(2.0 * attempt)
+        meta["header_msg_id"] = msg_id
+        await self.db.update_job(job_id, meta=json.dumps(meta))
+        if meta.get("history_id"):
+            await self.db.conn.execute(
+                "UPDATE release_history SET header_msg_id = ?, updated_at = ? WHERE id = ?",
+                (msg_id, time.time(), meta["history_id"]),
+            )
+            await self.db.conn.commit()
+        tag_note = "[DRY RUN] " if dry_run else ""
+        await self.emit_event(
+            "info", f"{tag_note}Posted the announcement for {meta['repo_slug']} {meta['tag']} -> msg #{msg_id}", job_id=job_id
+        )
+
     async def _extract_downloads(self, job_id: str, rt: JobRuntime) -> None:
         """Extract each downloaded archive into the download folder with 7-Zip, and
         optionally delete its volumes, but only after a completely clean extract."""
@@ -1500,6 +1729,7 @@ class UploadCoordinator:
         rt: JobRuntime,
         reupload_fn: Any,
         on_flood_wait: Any,
+        parse_mode: str | None = None,
     ) -> int:
         if dry_run:
             await asyncio.sleep(0.15)
@@ -1517,12 +1747,14 @@ class UploadCoordinator:
             if rt.cancel_event.is_set():
                 raise asyncio.CancelledError()
             try:
+                extra = {"parse_mode": parse_mode} if parse_mode else {}
                 msg = await self.tg.client.send_file(
                     target_entity,
                     file=handle,
                     caption=caption,
                     force_document=True,
                     attributes=[DocumentAttributeFilename(part["filename"])],
+                    **extra,
                 )
                 return int(msg.id)
             except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
@@ -1728,6 +1960,26 @@ class UploadCoordinator:
                 return
             except Exception:
                 pass
+
+
+def _release_caption(job: dict[str, Any], part: dict[str, Any]) -> str:
+    """Caption for one file of a release job, in ReleaseRelay's format. A volume of a
+    file that had to be split says which file it belongs to."""
+    meta = json.loads(job.get("meta") or "{}")
+    slug, tag, pre = meta.get("repo_slug", ""), meta.get("tag", ""), bool(meta.get("prerelease"))
+    for asset in meta.get("assets") or []:
+        if asset["name"] == part["filename"]:
+            return format_asset_caption_html(
+                slug, tag, pre, part["filename"], part["size_bytes"],
+                sha256=asset.get("sha256") or "", verified=bool(asset.get("verified")),
+            )
+        vols = asset.get("volumes") or []
+        if part["filename"] in vols:
+            n = vols.index(part["filename"]) + 1
+            note = (f"Part {n}/{len(vols)} of {asset['name']} (over Telegram's size limit). "
+                    "Put all parts in one folder and open the .001 file with 7-Zip.")
+            return format_asset_caption_html(slug, tag, pre, part["filename"], part["size_bytes"], part_note=note)
+    return format_asset_caption_html(slug, tag, pre, part["filename"], part["size_bytes"])
 
 
 def _bytes_in_chunks(bitset: bytearray, total_chunks: int, size: int) -> int:

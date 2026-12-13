@@ -71,6 +71,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "commit_cooldown_s": 3.0,
     "auto_stepdown_on_flood": True,
     "saved_channels": [],
+    # Releases (GitHub release watcher)
+    "github_token": "",
+    "release_watch_enabled": True,
+    "release_poll_minutes": 5,
+    "release_default_channel_id": "",
+    "release_default_channel_title": "",
+    "release_max_notes_chars": 2800,
 }
 
 

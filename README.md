@@ -26,6 +26,20 @@ TeleFreight can also download files from any chat you can read: channels, groups
 - **One-click packages:** the **Package** button next to any archive part selects every part of that package in the chat (`Pack.7z.001`…`.077`, `Pack.sha256`, `Pack_manifest.txt`), including parts you haven't scrolled to.
 - **Extract when done (optional):** after download and the checksum check, 7-Zip extracts each archive into the download folder. Missing volumes and password-protected archives are caught before extraction starts, free space is checked against the real extracted size, and existing files are never overwritten (clashing extracted files get a new name). Pause works during extraction too. You can also have the volumes deleted afterwards, but only after a completely clean extract.
 
+## Releases (GitHub)
+
+The **Releases** section watches GitHub repos and posts each new release to a Telegram channel: an announcement with the release notes, then the files. It replaces the separate ReleaseRelay app.
+
+- **Watch repos:** add `owner/repo` (or paste its GitHub link). Existing releases are marked as already seen, so nothing old is posted.
+- **Pick files:** include/exclude patterns (`show26-pc-*.zip`, `*-source-*`), with a live preview against the latest release.
+- **Stable and betas:** post either or both, and send betas to their own channel if you like.
+- **Checked files:** if the release has a SHA-256 list (`SHA256SUMS.txt`), every file is checked after download, and a mismatch stops the release before anything is posted.
+- **Big files:** anything over your Telegram limit is split with 7-Zip automatically.
+- **Same engine:** releases run through the upload queue like any other job: parallel, in order, pausable, with FloodWait handling.
+- **Older releases:** the **Releases** button on a repo lists its recent releases to post (or dry-run) on demand.
+- **From ReleaseRelay:** **Import from ReleaseRelay** brings over its repos, the releases it already handled (so nothing is posted twice), and its default channel and GitHub token.
+- **GitHub token (optional):** without one, GitHub allows 60 checks an hour and checks are spaced out to stay under that. A token raises it to 5,000 and allows private repos.
+
 ## Telegram limits
 
 | Account | Max file size | Volume size to use |
@@ -49,7 +63,7 @@ On a Premium account with a gigabit line, that held around 300 Mbit/s and peaked
 
 - Windows (tested), Python 3.12+
 - [7-Zip](https://www.7-zip.org/) for Auto-Split (found automatically in its default location)
-- Your own Telegram API ID and hash from <https://my.telegram.org> → *API development tools*
+- Your own Telegram API ID and hash from <https://my.telegram.org> → *API development tools*. Telegram gives each account only **one** app there (trying to make a second just edits the first), and that's fine: reuse the same API ID and hash for TeleFreight and any other tool.
 
 ## Setup
 

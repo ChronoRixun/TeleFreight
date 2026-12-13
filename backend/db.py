@@ -15,6 +15,7 @@ FINISHED_PART_STATUSES = ("posted", "saved")
 ADDED_JOB_COLUMNS = {
     "extract": "INTEGER NOT NULL DEFAULT 0",
     "delete_after_extract": "INTEGER NOT NULL DEFAULT 0",
+    "meta": "TEXT",  # JSON with extra details for some job kinds (release jobs)
 }
 BOOL_JOB_FLAGS = ("compute_sha256", "post_manifest", "cleanup_staging", "dry_run", "extract", "delete_after_extract")
 
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     dry_run INTEGER NOT NULL DEFAULT 0,
     extract INTEGER NOT NULL DEFAULT 0,
     delete_after_extract INTEGER NOT NULL DEFAULT 0,
+    meta TEXT,
     manifest_msg_id INTEGER,
     error_message TEXT,
     created_at REAL NOT NULL,
@@ -121,6 +123,46 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
+
+-- Releases: GitHub repos to watch, and every release seen for each.
+CREATE TABLE IF NOT EXISTS release_repos (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    watch_stable INTEGER NOT NULL DEFAULT 1,
+    watch_prereleases INTEGER NOT NULL DEFAULT 0,
+    include_globs TEXT NOT NULL DEFAULT '',
+    exclude_globs TEXT NOT NULL DEFAULT '',
+    target_channel_id TEXT NOT NULL DEFAULT '',
+    target_channel_title TEXT NOT NULL DEFAULT '',
+    prerelease_channel_id TEXT NOT NULL DEFAULT '',
+    prerelease_channel_title TEXT NOT NULL DEFAULT '',
+    verify_sha256 INTEGER NOT NULL DEFAULT 1,
+    post_notes INTEGER NOT NULL DEFAULT 1,
+    etag TEXT,
+    seeded INTEGER NOT NULL DEFAULT 0,
+    last_checked_at REAL,
+    last_error TEXT,
+    latest_seen_tag TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS release_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES release_repos(id) ON DELETE CASCADE,
+    release_id INTEGER NOT NULL,
+    tag_name TEXT NOT NULL DEFAULT '',
+    release_name TEXT NOT NULL DEFAULT '',
+    is_prerelease INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'seen',   -- seen | skipped | queued (then see the job)
+    job_id TEXT,
+    header_msg_id INTEGER,
+    published_at TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(repo_id, release_id)
+);
 """
 
 
@@ -147,7 +189,7 @@ class Database:
         await self._conn.execute(
             """
             UPDATE jobs SET status = 'paused', updated_at = ?
-            WHERE status IN ('running', 'splitting', 'hashing', 'flood_wait', 'extracting')
+            WHERE status IN ('running', 'splitting', 'hashing', 'flood_wait', 'extracting', 'fetching')
             """,
             (now,),
         )
@@ -181,9 +223,9 @@ class Database:
                 workers_per_file, parallel_files, commit_cooldown_s,
                 split_volume_mb, compression_level, compute_sha256,
                 post_manifest, cleanup_staging, dry_run,
-                extract, delete_after_extract,
+                extract, delete_after_extract, meta,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -208,6 +250,7 @@ class Database:
                 1 if data.get("dry_run") else 0,
                 1 if data.get("extract") else 0,
                 1 if data.get("delete_after_extract") else 0,
+                data.get("meta"),
                 now,
                 now,
             ),

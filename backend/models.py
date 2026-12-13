@@ -12,6 +12,7 @@ JobStatus = Literal[
     "paused",
     "flood_wait",
     "extracting",  # download jobs: 7-Zip extracting the downloaded archive
+    "fetching",    # release jobs: downloading the release's files from GitHub
     "completed",
     "failed",
     "cancelled",
@@ -40,6 +41,43 @@ class SettingsUpdate(BaseModel):
     max_total_sockets: Optional[int] = Field(default=None, ge=2, le=28)
     commit_cooldown_s: Optional[float] = Field(default=None, ge=0.5, le=30.0)
     auto_stepdown_on_flood: Optional[bool] = None
+    # Releases
+    github_token: Optional[str] = None
+    release_watch_enabled: Optional[bool] = None
+    release_poll_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    release_default_channel_id: Optional[str] = None
+    release_default_channel_title: Optional[str] = None
+
+
+class ReleaseRepoRequest(BaseModel):
+    """Add (slug required) or edit a watched GitHub repo. Unset fields stay as they are."""
+    slug: Optional[str] = None
+    enabled: Optional[bool] = None
+    watch_stable: Optional[bool] = None
+    watch_prereleases: Optional[bool] = None
+    include_globs: Optional[str] = None
+    exclude_globs: Optional[str] = None
+    target_channel_id: Optional[str] = None
+    target_channel_title: Optional[str] = None
+    prerelease_channel_id: Optional[str] = None
+    prerelease_channel_title: Optional[str] = None
+    verify_sha256: Optional[bool] = None
+    post_notes: Optional[bool] = None
+
+
+class ReleasePreviewRequest(BaseModel):
+    slug: str
+    include_globs: str = ""
+    exclude_globs: str = ""
+
+
+class PostReleaseRequest(BaseModel):
+    release_id: int
+    dry_run: bool = False
+
+
+class ImportReleaseRelayRequest(BaseModel):
+    folder: Optional[str] = None
 
 
 class AuthCredentialsRequest(BaseModel):
