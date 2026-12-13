@@ -58,6 +58,18 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="TeleFreight", version="1.0.0", lifespan=lifespan)
 
+@app.middleware("http")
+async def no_stale_dashboard(request, call_next):
+    """Make browsers check for a newer page/script on every load. Without this a
+    browser can keep an old app.js next to a newer index.html after an update, and
+    then buttons silently do nothing."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 if FRONTEND_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
