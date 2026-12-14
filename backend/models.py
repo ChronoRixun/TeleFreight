@@ -59,6 +59,8 @@ class SettingsUpdate(BaseModel):
     bundle_exclude: Optional[str] = None
     bundle_readme_as_file: Optional[bool] = None
     bundle_post_manifest: Optional[bool] = None
+    bundle_announcement: Optional[bool] = None
+    bundle_caption_style: Optional[Literal["full", "name"]] = None
 
 
 class BundlePostRequest(BaseModel):

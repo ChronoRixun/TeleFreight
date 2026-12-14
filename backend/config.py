@@ -88,6 +88,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "bundle_marker": "READY",
     "bundle_include": "*.zip",
     "bundle_exclude": "*-source-*",
+    "bundle_announcement": True,     # post README.telegram.txt before the files
+    "bundle_caption_style": "full",  # "full" (name, size, SHA-256) or "name" (file name only, no extension)
     "bundle_readme_as_file": False,
     "bundle_post_manifest": False,
 }

@@ -169,6 +169,40 @@ def test_bundle_problems_stop_before_posting(env, problem, expect):
     asyncio.run(_run())
 
 
+def test_just_the_uploads_mode(env):
+    """Announcement off + file-name-only captions: no README needed, plain captions."""
+    async def _run():
+        env.cfg["bundle_announcement"] = False
+        env.cfg["bundle_caption_style"] = "name"
+        db, coord, bw = await env.make()
+        make_bundle(env.watch, readme=None)  # no README.telegram.txt at all
+        try:
+            job = await wait_job(db, (await bw.post("2026-12-13", "dry_run"))["id"])
+            assert job["status"] == "completed", job.get("error_message")
+            meta = json.loads(job["meta"])
+            assert meta.get("header_msg_id") is None and not meta.get("announcement")
+            assert [_bundle_caption(job, p) for p in job["parts"]] == [
+                "show-pc-1.9.5-win64", "show23-pc-0.2.17", "show26-python-0.1.7"]
+        finally:
+            await coord.stop()
+            await db.close()
+    asyncio.run(_run())
+
+
+def test_just_the_uploads_still_checks_sums(env):
+    async def _run():
+        env.cfg["bundle_announcement"] = False
+        db, coord, bw = await env.make()
+        make_bundle(env.watch, readme=None, sums_override={"launcher/show-pc-1.9.5-win64.zip": "0" * 64})
+        try:
+            job = await wait_job(db, (await bw.post("2026-12-13", "dry_run"))["id"])
+            assert job["status"] == "failed" and "doesn't match SHA256SUMS.txt" in job["error_message"]
+        finally:
+            await coord.stop()
+            await db.close()
+    asyncio.run(_run())
+
+
 # ---------------------------------------------------------------- watcher
 
 def test_watcher_posts_each_ready_folder_once(env):

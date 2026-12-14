@@ -588,7 +588,17 @@
               <input id="bunMarker" type="text" class="mono" />
             </div>
           </div>
+          <div class="form-grid mt-sm">
+            <div class="field">
+              <label for="bunCaption" data-i18n="bunSet.caption">Caption under each file</label>
+              <select id="bunCaption">
+                <option value="full" data-i18n="bunSet.captionFull">Full: bundle, file name, size, SHA-256</option>
+                <option value="name" data-i18n="bunSet.captionName">File name only (no extension)</option>
+              </select>
+            </div>
+          </div>
           <div class="checkbox-grid mt-sm">
+            <label class="checkbox-row"><input id="bunAnnounce" type="checkbox" checked /><span data-i18n="bunSet.announce">Post README.telegram.txt as an announcement first</span></label>
             <label class="checkbox-row"><input id="bunReadmeFile" type="checkbox" /><span data-i18n="bunSet.readmeFile">Also attach README.txt as a file</span></label>
             <label class="checkbox-row"><input id="bunManifest" type="checkbox" /><span data-i18n="bunSet.manifest">Post a manifest and a .sha256 file at the end</span></label>
           </div>

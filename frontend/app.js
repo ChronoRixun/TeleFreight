@@ -1574,6 +1574,8 @@
     $("bunExclude").value = s.bundle_exclude ?? "*-source-*";
     $("bunMarker").value = s.bundle_marker || "READY";
     $("bunReadmeFile").checked = Boolean(s.bundle_readme_as_file);
+    $("bunAnnounce").checked = s.bundle_announcement !== false;
+    $("bunCaption").value = s.bundle_caption_style === "name" ? "name" : "full";
     $("bunManifest").checked = Boolean(s.bundle_post_manifest);
     $("bunEnabled").checked = Boolean(s.bundle_watch_enabled);
     await fillPostableChannels("bunChannel", s.bundle_channel_id || "", s.bundle_channel_title, tr("rel.notSet"));
@@ -1592,6 +1594,8 @@
       bundle_exclude: $("bunExclude").value.trim(),
       bundle_marker: $("bunMarker").value.trim() || "READY",
       bundle_readme_as_file: $("bunReadmeFile").checked,
+      bundle_announcement: $("bunAnnounce").checked,
+      bundle_caption_style: $("bunCaption").value,
       bundle_post_manifest: $("bunManifest").checked,
       bundle_watch_enabled: $("bunEnabled").checked,
     };

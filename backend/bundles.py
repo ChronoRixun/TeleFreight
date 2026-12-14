@@ -239,7 +239,8 @@ class BundleWatcher:
         cfg = load_config()
         keys = ("bundle_watch_enabled", "bundle_watch_dir", "bundle_channel_id", "bundle_channel_title",
                 "bundle_test_channel_id", "bundle_test_channel_title", "bundle_marker", "bundle_include",
-                "bundle_exclude", "bundle_readme_as_file", "bundle_post_manifest")
+                "bundle_exclude", "bundle_readme_as_file", "bundle_post_manifest",
+                "bundle_announcement", "bundle_caption_style")
         out = {k: cfg.get(k) for k in keys}
         out["watch_dir_ok"] = self.watch_dir() is not None
         out["test_fallback_title"] = cfg.get("release_default_channel_title") or ""

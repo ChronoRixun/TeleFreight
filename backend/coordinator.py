@@ -1608,7 +1608,7 @@ class UploadCoordinator:
         exactly as written (no formatting is read from it)."""
         meta = json.loads(job.get("meta") or "{}")
         if job["mode"] == "bundle":
-            text, parse_mode, wanted, preview = meta.get("announcement"), None, True, True
+            text, parse_mode, wanted, preview = meta.get("announcement"), None, meta.get("announce", True), True
             label = f"stable bundle {meta.get('bundle_name')}"
         else:
             text, parse_mode, wanted, preview = meta.get("header_html"), "html", meta.get("post_notes"), False
@@ -1663,6 +1663,8 @@ class UploadCoordinator:
             "include": cfg.get("bundle_include", "*.zip"),
             "exclude": cfg.get("bundle_exclude", "*-source-*"),
             "readme_as_file": bool(cfg.get("bundle_readme_as_file")),
+            "announce": bool(cfg.get("bundle_announcement", True)),
+            "caption_style": cfg.get("bundle_caption_style") or "full",
         }
         job = await self.db.create_job(
             {
@@ -1704,21 +1706,23 @@ class UploadCoordinator:
         if not folder.is_dir():
             raise RuntimeError(f"The bundle folder {folder} no longer exists.")
 
-        readme = folder / "README.telegram.txt"
-        if not readme.is_file():
-            raise RuntimeError(
-                f"{folder.name} has no README.telegram.txt (the announcement text). "
-                "Nothing was posted; add it and press Resume."
-            )
-        text = (await asyncio.to_thread(readme.read_text, "utf-8-sig")).strip()
-        length = len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 units
-        if not text:
-            raise RuntimeError("README.telegram.txt is empty. Nothing was posted.")
-        if length > 4096:
-            raise RuntimeError(
-                f"README.telegram.txt is {length} characters; Telegram allows 4096 in one message. "
-                "Shorten it and press Resume. Nothing was posted."
-            )
+        text = ""
+        if meta.get("announce", True):
+            readme = folder / "README.telegram.txt"
+            if not readme.is_file():
+                raise RuntimeError(
+                    f"{folder.name} has no README.telegram.txt (the announcement text). "
+                    "Nothing was posted; add it and press Resume, or turn the announcement off."
+                )
+            text = (await asyncio.to_thread(readme.read_text, "utf-8-sig")).strip()
+            length = len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 units
+            if not text:
+                raise RuntimeError("README.telegram.txt is empty. Nothing was posted.")
+            if length > 4096:
+                raise RuntimeError(
+                    f"README.telegram.txt is {length} characters; Telegram allows 4096 in one message. "
+                    "Shorten it and press Resume. Nothing was posted."
+                )
 
         sums_path = folder / "SHA256SUMS.txt"
         if not sums_path.is_file():
@@ -1769,14 +1773,15 @@ class UploadCoordinator:
             parts_to_add.append({"part_index": len(parts_to_add) + 1, "file_path": str(p), "filename": "README.txt",
                                  "size_bytes": p.stat().st_size, "total_chunks": calc_total_chunks(p.stat().st_size)})
 
-        meta["announcement"] = text
+        meta["announcement"] = text or None
         await self.db.update_job(job_id, meta=json.dumps(meta))
         await self.db.add_parts(job_id, parts_to_add)
         by_name = {p["filename"]: p for p in await self.db.get_parts(job_id)}
         for rel, digest in digests.items():
             await self.db.update_part(by_name[names[rel]]["id"], sha256=digest)
+        note = "" if text else " (no announcement)"
         await self.emit_event(
-            "info", f"Stable bundle {folder.name}: all {len(files)} file(s) match SHA256SUMS.txt; posting.", job_id=job_id
+            "info", f"Stable bundle {folder.name}: all {len(files)} file(s) match SHA256SUMS.txt; posting{note}.", job_id=job_id
         )
 
     async def _extract_downloads(self, job_id: str, rt: JobRuntime) -> None:
@@ -2121,8 +2126,12 @@ class UploadCoordinator:
 
 
 def _bundle_caption(job: dict[str, Any], part: dict[str, Any]) -> str:
-    """Caption for one file of a stable bundle: bundle name, file, size, SHA-256."""
+    """Caption for one file of a stable bundle: bundle name, file, size, SHA-256; or,
+    with the "name" style, just the file name without its extension (like a manual post)."""
     meta = json.loads(job.get("meta") or "{}")
+    if meta.get("caption_style") == "name":
+        stem = part["filename"].rsplit(".", 1)[0] if "." in part["filename"] else part["filename"]
+        return html.escape(stem)[:1024]
     sha = part.get("sha256") or ""
     sha_line = f"\nSHA-256: <code>{sha}</code>" if sha else ""
     return (
